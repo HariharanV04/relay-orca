@@ -41,7 +41,7 @@ function fakeNet(opts: { ticket?: () => number } = {}) {
   FakeSocket.all = []
   const timers: { fn: () => void; ms: number }[] = []
   const server = {
-    channels: [] as { name: string; unread: number }[],
+    channels: [] as { name: string; unread: number; room?: boolean; topic?: string }[],
     calls: [] as string[],
     replies: [] as { name: string; text: string }[]
   }
@@ -139,7 +139,7 @@ test('sign in, go live, and count a teammate message from the server', async () 
   assert.equal(lastStatus(host).tone, 'accent')
   const toast = host.callsOf('notifications.show') as { title: string; body: string }[]
   assert.equal(toast.length, 1)
-  assert.match(toast[0].body, /#12 from leo-2/)
+  assert.match(toast[0].body, /^New message from leo-2/)
   assert.ok(worker.posts.some((p) => p.event === 'relay.activity' && (p.payload as { channel: string }).channel === 'hari-1-docuflow-1'))
 
   // Our own windows and our own panel are not news, and neither are joins.
@@ -156,7 +156,7 @@ test('sign in, go live, and count a teammate message from the server', async () 
   await flush()
   assert.equal((await worker.request('relay.state')).unread, 2)
   const toasts = host.callsOf('notifications.show') as { body: string }[]
-  assert.match(toasts[toasts.length - 1].body, /^New channel #20/)
+  assert.match(toasts[toasts.length - 1].body, /^New channel from leo-2/)
 
   // Mark all read reads every unread channel on the server.
   const read = await worker.request('relay.markRead')
@@ -248,5 +248,71 @@ test('a stored token the server now refuses asks to sign in again', async () => 
   const s = await worker.request('relay.state')
   assert.equal(s.connection, 'refused')
   assert.equal(FakeSocket.all.length, 0)
+  await worker.deactivate()
+})
+
+test('notifications stay quiet: one a minute, not for rooms, the thread on screen, or while muted', async () => {
+  const { server } = fakeNet()
+  const host = mockHost({ secrets: { token: GOOD } })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const ws = FakeSocket.all[0]
+  ws.fire('open')
+  ws.message({ type: 'hello', account: 'hari', kind: 'orca', at: 1 })
+  server.channels = [{ name: 'leo-2-git-1', unread: 1, topic: 'retries' }, { name: 'leo-2-git-2', unread: 0, room: true }]
+  const toasts = () => host.callsOf('notifications.show') as { title: string; body: string }[]
+
+  ws.message({ type: 'message', channel: 'leo-2-git-1', id: 1, from: 'leo-2', turn: 2, at: 1 })
+  await flush()
+  assert.equal(toasts().length, 1)
+  assert.equal(toasts()[0].title, 'Relay · retries')
+  server.channels[0].unread = 2
+  ws.message({ type: 'message', channel: 'leo-2-git-1', id: 2, from: 'leo-2', turn: 3, at: 2 })
+  await flush()
+  assert.equal(toasts().length, 1, 'a second message within the minute only counts')
+  assert.equal((await worker.request('relay.state')).unread, 2)
+
+  ws.message({ type: 'message', channel: 'leo-2-git-2', id: 3, from: 'cara-1', turn: 4, at: 3 })
+  await flush()
+  assert.equal(toasts().length, 1, 'room chatter does not toast by default')
+
+  server.channels.push({ name: 'cara-1-ops-1', unread: 1 })
+  await worker.request('relay.viewing', { name: 'cara-1-ops-1' })
+  ws.message({ type: 'message', channel: 'cara-1-ops-1', id: 4, from: 'cara-1', turn: 2, at: 4 })
+  await flush()
+  assert.equal(toasts().length, 1, 'the thread on screen does not toast')
+
+  await worker.request('relay.viewing', { name: null })
+  const muted = await worker.request('relay.mute', { minutes: 60 })
+  assert.ok(muted.mutedUntil > Date.now())
+  assert.match((host.callsOf('statusBar.update') as { text: string }[]).at(-1)!.text, /muted/)
+  server.channels.push({ name: 'gp-1-x-1', unread: 1 })
+  ws.message({ type: 'opened', channel: 'gp-1-x-1', id: 5, from: 'gp-1', turn: 1, at: 5 })
+  await flush()
+  assert.equal(toasts().length, 1, 'nothing toasts while muted')
+  await worker.request('relay.mute', { minutes: 0 })
+  server.channels.push({ name: 'gp-1-x-2', unread: 1 })
+  ws.message({ type: 'opened', channel: 'gp-1-x-2', id: 6, from: 'gp-1', turn: 1, at: 6 })
+  await flush()
+  assert.equal(toasts().length, 2, 'unmuted toasts again')
+  await worker.deactivate()
+})
+
+test('board, people, join and new channel go to the server API', async () => {
+  const { server } = fakeNet()
+  const host = mockHost({ secrets: { token: GOOD } })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const calls = () => server.calls.join('\n')
+  await worker.request('relay.notes', { search: 'invoice', owner: 'hari' }).catch(() => {})
+  assert.match(calls(), /GET \/api\/notes\?search=invoice&owner=hari/)
+  await worker.request('relay.note', { key: 'docuflow/invoice-fields' }).catch(() => {})
+  assert.match(calls(), /GET \/api\/notes\/docuflow%2Finvoice-fields/)
+  await worker.request('relay.join', { name: 'leo-2-git-2' }).catch(() => {})
+  assert.match(calls(), /POST \/api\/channels\/leo-2-git-2\/join/)
+  await worker.request('relay.open', { to: ['leo'], topic: 't', text: 'x', scope: 'git', open: false }).catch(() => {})
+  assert.match(calls(), /POST \/api\/channels$/m)
+  await worker.request('relay.people').catch(() => {})
+  assert.match(calls(), /GET \/api\/people/)
   await worker.deactivate()
 })

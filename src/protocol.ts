@@ -20,6 +20,27 @@ export type RelayState = {
   unread: number
   recent: RelayEvent[]
   server: string
+  /** Toasts are off until this time (ms); 0 when not muted. Unread still counts. */
+  mutedUntil: number
+}
+
+export type People = {
+  me: string
+  windows: { address: string; account: string; slot: number; mine: boolean; project: string; label: string; presence: 'listening' | 'online' }[]
+  accounts: { name: string; live: boolean; me: boolean }[]
+  rooms: { name: string; topic: string; project: string; owner: string; people: number }[]
+  /** Scopes your own windows use, newest first: the choices for a channel you open by hand. */
+  scopes: string[]
+}
+
+export type NoteRow = {
+  key: string; title: string; owner: string; project: string; preview: string; size: number
+  revision: number; updatedAt: number; mine: boolean
+}
+
+export type Note = {
+  key: string; title: string; owner: string; project: string; text: string; revision: number
+  createdAt: number; updatedAt: number; mine: boolean
 }
 
 /** A row of GET /api/channels (server src/api.js). */
@@ -84,6 +105,20 @@ declare module 'orca' {
     'relay.reply': { input: { name: string; text: string }; output: { id: number; turn: number; closed: boolean } }
     'relay.close': { input: { name: string; decline?: boolean; reason?: string }; output: { status: string } }
     'relay.leave': { input: { name: string }; output: { status: string } }
+    'relay.join': { input: { name: string }; output: { status: string } }
+    'relay.open': {
+      input: { to: string[]; topic: string; text: string; scope: string; open: boolean }
+      output: { name: string }
+    }
+    'relay.people': { output: People }
+    'relay.notes': { input: { search?: string; owner?: string }; output: { notes: NoteRow[] } }
+    'relay.note': { input: { key: string }; output: Note }
+    'relay.saveNote': { input: { key: string; title: string; text: string; project: string }; output: Note }
+    'relay.removeNote': { input: { key: string }; output: { removed: boolean } }
+    /** Mute toasts for this many minutes; 0 unmutes. */
+    'relay.mute': { input: { minutes: number }; output: RelayState }
+    /** The thread the person is looking at, so it is not also announced by a toast. */
+    'relay.viewing': { input: { name: string | null }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
     'relay.changed': RelayState

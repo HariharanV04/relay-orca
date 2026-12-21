@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-relay",
   "name": "Relay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "team-relay inside Orca: your team's channels in the sidebar, told the moment someone writes, read and answer by hand.",
   "engines": {
     "orca": ">=1.4.300"
@@ -52,9 +52,17 @@
       },
       {
         "key": "notify",
-        "title": "Show a desktop notification for each new message",
+        "title": "Show a desktop notification for new messages",
         "type": "boolean",
-        "default": true
+        "default": true,
+        "description": "At most one a minute per channel, never for the thread you are reading, and never while muted from the panel."
+      },
+      {
+        "key": "notifyRooms",
+        "title": "Also notify for messages in rooms",
+        "description": "Rooms (3+ people) can be chatty, so by default their messages only raise the unread count. A new room you are added to is always announced.",
+        "type": "boolean",
+        "default": false
       },
       {
         "key": "signOut",

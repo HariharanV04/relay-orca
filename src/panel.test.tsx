@@ -5,7 +5,7 @@ import type { ChannelRow, RelayState, Thread } from './protocol'
 
 const live: RelayState = {
   signedIn: true, account: 'hari', connection: 'live', detail: '', unread: 1, recent: [],
-  server: 'https://relay.test'
+  server: 'https://relay.test', mutedUntil: 0
 }
 
 function row(name: string, topic: string, over: Partial<ChannelRow> = {}): ChannelRow {
@@ -57,6 +57,35 @@ function host(extra: Record<string, unknown> = {}) {
       'relay.close': (input: { name: string; decline?: boolean }) => {
         calls.push({ name: 'relay.close', input })
         return { status: 'closed' }
+      },
+      'relay.viewing': () => ({ ok: true }),
+      'relay.people': {
+        me: 'hari',
+        windows: [{ address: 'leo-2', account: 'leo', slot: 2, mine: false, project: 'git', label: 'retries', presence: 'listening' }],
+        accounts: [{ name: 'hari', live: true, me: true }, { name: 'leo', live: true, me: false }, { name: 'cara', live: false, me: false }],
+        rooms: [{ name: 'cara-1-ops-1', topic: 'ops room', project: 'ops', owner: 'cara', people: 3 }],
+        scopes: ['docuflow']
+      },
+      'relay.open': (input: unknown) => {
+        calls.push({ name: 'relay.open', input })
+        return { name: 'hari-0-docuflow-1' }
+      },
+      'relay.join': (input: unknown) => {
+        calls.push({ name: 'relay.join', input })
+        return { status: 'joined' }
+      },
+      'relay.notes': (input: unknown) => {
+        calls.push({ name: 'relay.notes', input })
+        return { notes: [{ key: 'git/retries', title: 'How retries work', owner: 'leo', project: 'git', preview: 'x', size: 1, revision: 1, updatedAt: 1797836015744, mine: false }] }
+      },
+      'relay.note': { key: 'git/retries', title: 'How retries work', owner: 'leo', project: 'git', text: 'Only on **timeouts**.', revision: 1, createdAt: 1, updatedAt: 1797836015744, mine: false },
+      'relay.saveNote': (input: { key: string; title: string; text: string; project: string }) => {
+        calls.push({ name: 'relay.saveNote', input })
+        return { ...input, owner: 'hari', revision: 1, createdAt: 1, updatedAt: 1797836015744, mine: true }
+      },
+      'relay.mute': (input: { minutes: number }) => {
+        calls.push({ name: 'relay.mute', input })
+        return { ...live, mutedUntil: input.minutes ? Date.now() + 3_600_000 : 0 }
       },
       ...extra
     }
@@ -122,5 +151,74 @@ test('signed out shows the sign-in card', async () => {
   await p.settled()
   assert.ok(p.find({ label: 'team-relay token' }))
   assert.equal(p.find({ text: /Needs you/ }), null)
+  await p.unmount()
+})
+
+test('a new channel is started by hand from the inbox', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.press({ text: 'New channel' })
+  await p.settled()
+  await p.toggle({ label: 'leo' })
+  await p.type({ label: 'Topic' }, 'invoice fields')
+  await p.type({ label: 'Message' }, 'Which fields are required?')
+  assert.ok(p.find({ text: /hari-0-docuflow-N/ }), 'shows the name it will get')
+  await p.press({ text: 'Send' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.open')?.input,
+    { to: ['leo'], topic: 'invoice fields', text: 'Which fields are required?', scope: 'docuflow', open: false })
+  assert.ok(calls.some((c) => c.name === 'relay.thread'), 'opens the new channel')
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('the board lists, opens and posts notes', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.select({ label: 'Relay sections' }, 'board')
+  await p.settled()
+  await p.press({ label: 'How retries work' })
+  await p.settled()
+  assert.ok(p.find({ text: /Only on/ }), 'note text shows')
+  assert.ok(p.find({ text: /Only leo can change/ }), 'someone else\'s note is read-only')
+  await p.press({ text: '← Board' })
+  await p.press({ text: 'New note' })
+  await p.type({ label: 'Key' }, 'docuflow/fields')
+  await p.type({ label: 'Title' }, 'Required fields')
+  await p.type({ label: 'Note' }, 'Vendor and date.')
+  await p.press({ text: 'Save' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.saveNote')?.input,
+    { key: 'docuflow/fields', title: 'Required fields', text: 'Vendor and date.', project: '' })
+  assert.ok(p.find({ text: /Remove/ }), 'your own note can be removed')
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('people shows who is around and joins rooms', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.select({ label: 'Relay sections' }, 'people')
+  await p.settled()
+  assert.ok(p.find({ label: 'leo-2' }), 'live window listed')
+  await p.press({ text: 'Join' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.join')?.input, { name: 'cara-1-ops-1' })
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('mute is one press and says so', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.press({ label: 'Mute notifications for 1 hour' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.mute')?.input, { minutes: 60 })
+  assert.ok(p.find({ text: /Notifications muted/ }))
+  assert.ok(p.find({ label: 'Turn notifications back on' }))
   await p.unmount()
 })

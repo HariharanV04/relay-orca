@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Callout,
+  Checkbox,
   Collapsible,
   EmptyState,
   Heading,
@@ -19,14 +20,18 @@ import {
   read,
   RelativeTime,
   Row,
+  Select,
   Separator,
   set,
   Stack,
+  Switch,
+  Tab,
+  Tabs,
   Text,
   Textarea,
   type PanelContext
 } from 'orca'
-import type { ChannelRow, RelayState, Thread } from './protocol'
+import type { ChannelRow, Note, NoteRow, People, RelayState, Thread } from './protocol'
 
 const state = atom<RelayState | null>(null)
 const token = atom('')
@@ -36,7 +41,25 @@ const busy = atom(false)
 const open = atom<ChannelRow[] | null>(null)
 const closed = atom<ChannelRow[] | null>(null)
 const showClosed = atom(false)
-const showOpen = atom(true)
+const showOpen = atom('relay.showOpen', true, { persist: 'plugin' })
+const tab = atom('relay.tab', 'inbox', { persist: 'plugin' })
+
+// New channel by hand.
+type Compose = { to: string[]; topic: string; text: string; scope: string; otherScope: string; open: boolean }
+const compose = atom<Compose | null>(null)
+const people = atom<People | null>(null)
+
+// The board.
+const notes = atom<NoteRow[] | null>(null)
+const noteSearch = atom('')
+const onlyMine = atom(false)
+const note = atom<Note | null>(null)
+type NoteDraft = { key: string; title: string; text: string; project: string; editing: boolean }
+const noteDraft = atom<NoteDraft | null>(null)
+const removingNote = atom(false)
+
+let panelCtx: PanelContext | null = null
+let lastViewing: string | null = null
 /** The channel whose thread is showing, or null for the inbox. */
 const selected = atom<string | null>(null)
 const thread = atom<Thread | null>(null)
@@ -124,7 +147,87 @@ function finish(kind: 'close' | 'decline' | 'leave'): Promise<void> {
   })
 }
 
+async function loadPeople(): Promise<void> {
+  set(people, await plugin.request('relay.people'))
+}
+
+async function loadNotes(): Promise<void> {
+  const input: { search?: string; owner?: string } = {}
+  const search = read(noteSearch).trim()
+  const owner = read(onlyMine) ? read(state)?.account : null
+  if (search) input.search = search
+  if (owner) input.owner = owner
+  set(notes, (await plugin.request('relay.notes', input)).notes)
+}
+
+/** The scope a draft will use: what was picked, else the newest of your windows' scopes. */
+function scopeOf(c: Compose): string {
+  const picked = c.scope || read(people)?.scopes[0] || '__other'
+  return (picked === '__other' ? c.otherScope : picked).trim()
+}
+
+function startCompose(to: string[] = []): Promise<void> {
+  set(selected, null)
+  set(thread, null)
+  set(compose, { to, topic: '', text: '', scope: '', otherScope: '', open: false })
+  return run(loadPeople)
+}
+
+function sendCompose(): Promise<void> {
+  const c = read(compose)
+  if (!c) return Promise.resolve()
+  const scope = scopeOf(c).toLowerCase()
+  return run(async () => {
+    const out = await plugin.request('relay.open', { to: c.to, topic: c.topic.trim(), text: c.text, scope, open: c.open })
+    set(compose, null)
+    await openThread(out.name)
+  })
+}
+
+function openNote(key: string): Promise<void> {
+  set(noteDraft, null)
+  set(removingNote, false)
+  return run(async () => set(note, await plugin.request('relay.note', { key })))
+}
+
+function saveNote(): Promise<void> {
+  const d = read(noteDraft)
+  if (!d) return Promise.resolve()
+  return run(async () => {
+    const saved = await plugin.request('relay.saveNote', {
+      key: d.key.trim().toLowerCase(), title: d.title.trim(), text: d.text, project: d.project.trim().toLowerCase()
+    })
+    set(noteDraft, null)
+    set(note, saved)
+    await loadNotes()
+  })
+}
+
+function removeNote(): Promise<void> {
+  const n = read(note)
+  if (!n) return Promise.resolve()
+  return run(async () => {
+    await plugin.request('relay.removeNote', { key: n.key })
+    set(note, null)
+    set(removingNote, false)
+    await loadNotes()
+  })
+}
+
+/** Tell the worker which thread is on screen, so it does not also toast about it. */
+function syncViewing(): void {
+  const visible = panelCtx ? read(panelCtx.visible) : true
+  const want = visible ? read(selected) : null
+  if (want === lastViewing) return
+  lastViewing = want
+  queueMicrotask(() => void plugin.request('relay.viewing', { name: want }).catch(() => {}))
+}
+
 export function setup(ctx: PanelContext): void {
+  panelCtx = ctx
+  lastViewing = null
+  tried.clear()
+  ctx.subscriptions.push({ dispose: () => void plugin.request('relay.viewing', { name: null }).catch(() => {}) })
   ctx.subscriptions.push(plugin.on('relay.changed', (s) => set(state, s)))
   ctx.subscriptions.push(
     plugin.on('relay.activity', (a) => {
@@ -145,17 +248,46 @@ export default function Panel() {
   const s = read(state)
   if (!s) return <Text muted>Loading…</Text>
   if (!s.signedIn || s.connection === 'refused') return <SignIn s={s} />
+  syncViewing()
+  const muted = s.mutedUntil > Date.now()
+  const body = read(selected) ? (
+    <ThreadView />
+  ) : read(compose) ? (
+    <NewChannel />
+  ) : read(noteDraft) ? (
+    <NoteEditor />
+  ) : read(note) ? (
+    <NoteView />
+  ) : (
+    <Tabs label="Relay sections" value={read(tab)} onChange={(v) => {
+      set(tab, v)
+      if (v === 'people' && read(people)) void run(loadPeople)
+    }}>
+      <Tab value="inbox" label={s.unread ? `Inbox (${s.unread})` : 'Inbox'} icon="bell"><Inbox s={s} /></Tab>
+      <Tab value="board" label="Board" icon="book"><Board s={s} /></Tab>
+      <Tab value="people" label="People" icon="agent"><PeopleView /></Tab>
+    </Tabs>
+  )
   return (
     <Stack gap="md">
       <Row justify="between">
         <Heading>Relay</Heading>
         <Row gap="xs">
-          {s.unread ? <Badge tone="accent">{s.unread} unread</Badge> : null}
           <Badge tone={TONE[s.connection]}>{s.connection === 'live' ? (s.account ?? 'live') : s.connection}</Badge>
+          <IconButton
+            icon={muted ? 'play' : 'pause'}
+            label={muted ? 'Turn notifications back on' : 'Mute notifications for 1 hour'}
+            size="sm"
+            variant="ghost"
+            onPress={() => run(async () => set(state, await plugin.request('relay.mute', { minutes: muted ? 0 : 60 })))}
+          />
         </Row>
       </Row>
+      {muted ? (
+        <Text muted size="xs">Notifications muted for <RelativeTime at={s.mutedUntil} format="short" muted /> more; unread still counts.</Text>
+      ) : null}
       {s.connection !== 'live' && s.detail ? <Text muted size="xs">{s.detail}</Text> : null}
-      {read(selected) ? <ThreadView /> : <Inbox s={s} />}
+      {body}
       {read(error) ? <Callout tone="danger">{read(error)}</Callout> : null}
     </Stack>
   )
@@ -221,8 +353,20 @@ function Inbox({ s }: { s: RelayState }) {
   const working = read(busy)
   return (
     <Stack gap="md">
+      <Row justify="between">
+        <Button size="sm" icon="add" onPress={() => startCompose()}>New channel</Button>
+        <Row gap="xs">
+          <Button variant="ghost" size="sm" disabled={working || !s.unread} onPress={() => run(async () => {
+            set(state, await plugin.request('relay.markRead'))
+            await loadInbox()
+          })}>
+            Mark all read
+          </Button>
+          <IconButton icon="refresh" label="Refresh" size="sm" variant="ghost" disabled={working} onPress={() => run(loadInbox)} />
+        </Row>
+      </Row>
       {!rows.length ? (
-        <EmptyState icon="bell" title="No open channels" description="When a teammate opens a channel with you, it shows up here at once." />
+        <EmptyState icon="bell" title="No open channels" description="When a teammate writes to you it shows up here at once. Start one yourself with New channel." />
       ) : null}
       {rows.length ? (
       <Collapsible
@@ -266,13 +410,6 @@ function Inbox({ s }: { s: RelayState }) {
         )}
       </Collapsible>
       <Row gap="xs">
-        <Button variant="outline" size="sm" disabled={working || !s.unread} onPress={() => run(async () => {
-          set(state, await plugin.request('relay.markRead'))
-          await loadInbox()
-        })}>
-          Mark all read
-        </Button>
-        <IconButton icon="refresh" label="Refresh" size="sm" variant="ghost" disabled={working} onPress={() => run(loadInbox)} />
         {s.connection !== 'live' ? (
           <Button variant="ghost" size="sm" disabled={working} onPress={() => run(async () => set(state, await plugin.request('relay.reconnect')))}>
             Reconnect
@@ -370,6 +507,228 @@ function ThreadView() {
       ) : (
         <Text muted size="sm">This channel is {c.status}: readable, but nothing more can be said in it.</Text>
       )}
+    </Stack>
+  )
+}
+
+const back = (label: string, go: () => void) => (
+  <Button variant="ghost" size="sm" onPress={go}>← {label}</Button>
+)
+
+function NewChannel() {
+  const c = read(compose)!
+  const p = read(people)
+  const working = read(busy)
+  const edit = (patch: Partial<Compose>) => set(compose, { ...c, ...patch })
+  const scopes = p?.scopes ?? []
+  const scopeValue = c.scope || scopes[0] || '__other'
+  const scope = scopeOf(c)
+  const ready = c.to.length > 0 && c.topic.trim() && c.text.trim() && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(scope)
+  const others = (p?.accounts ?? []).filter((a) => !a.me)
+  return (
+    <Stack gap="md">
+      {back('Inbox', () => set(compose, null))}
+      <Heading level={2}>New channel</Heading>
+      {!p ? <Text muted>Loading teammates…</Text> : (
+        <Stack gap="xs">
+          <Text weight="medium" size="sm">With</Text>
+          {others.map((a) => (
+            <Checkbox
+              key={a.name}
+              label={a.name}
+              description={a.live ? 'online now' : 'offline: it waits for their next window'}
+              checked={c.to.includes(a.name)}
+              onChange={(v) => edit({ to: v ? [...c.to, a.name] : c.to.filter((x) => x !== a.name) })}
+            />
+          ))}
+          {c.to.filter((t) => !others.some((a) => a.name === t)).map((t) => (
+            <Checkbox key={t} label={t} description="one window" checked onChange={() => edit({ to: c.to.filter((x) => x !== t) })} />
+          ))}
+        </Stack>
+      )}
+      <Input label="Topic" placeholder="What it is about, in a few words" maxLength={200} value={c.topic} onChange={(v) => edit({ topic: v })} />
+      <Textarea label="Message" placeholder="The first message…" rows={4} maxLength={32000} value={c.text} onChange={(v) => edit({ text: v })} />
+      <Select
+        label="Scope (part of the channel's name)"
+        value={scopeValue}
+        options={[...scopes.map((x) => ({ value: x, label: x })), { value: '__other', label: 'Another scope…' }]}
+        onChange={(v) => edit({ scope: v })}
+      />
+      {scopeValue === '__other' ? (
+        <Input label="Scope" placeholder="e.g. docuflow, deployment" maxLength={40} value={c.otherScope} onChange={(v) => edit({ otherScope: v })} />
+      ) : null}
+      <Switch label="Open room: any teammate can join and read it" checked={c.open} onChange={(v) => edit({ open: v })} />
+      <Text muted size="xs">
+        {`It will be called ${read(state)?.account}-0-${scope || '…'}-N. Agents see your messages marked "by hand".`}
+      </Text>
+      <Row gap="xs">
+        <Button disabled={working || !ready} onPress={sendCompose}>Send</Button>
+        <Button variant="ghost" onPress={() => set(compose, null)}>Cancel</Button>
+      </Row>
+    </Stack>
+  )
+}
+
+/** Loads something once when a view first draws without it (no fetching while rendering).
+ *  A failed load is not retried by itself, so an error can never become a reload loop; the
+ *  view's Refresh button tries again. */
+const tried = new Set<string>()
+function loadOnce(key: string, fn: () => Promise<void>): void {
+  if (tried.has(key)) return
+  tried.add(key)
+  queueMicrotask(() => void run(fn))
+}
+
+function Board({ s }: { s: RelayState }) {
+  const rows = read(notes)
+  if (!rows) loadOnce('notes', loadNotes)
+  const working = read(busy)
+  return (
+    <Stack gap="md">
+      <Text muted size="sm">Notes anyone on the relay can read: findings, decisions, gotchas. Nobody is woken by a note.</Text>
+      <Row justify="between">
+        <Button size="sm" icon="add" onPress={() => set(noteDraft, { key: '', title: '', text: '', project: '', editing: false })}>New note</Button>
+        <IconButton icon="refresh" label="Refresh" size="sm" variant="ghost" disabled={working} onPress={() => run(loadNotes)} />
+      </Row>
+      <Input
+        label="Search the board"
+        labelHidden
+        type="search"
+        placeholder="Search notes… (Enter)"
+        value={read(noteSearch)}
+        onChange={(v) => set(noteSearch, v)}
+        onSubmit={() => void run(loadNotes)}
+      />
+      <Switch label={`Only mine (${s.account ?? 'you'})`} checked={read(onlyMine)} onChange={(v) => {
+        set(onlyMine, v)
+        void run(loadNotes)
+      }} />
+      {!rows ? <Text muted>Loading the board…</Text> : !rows.length ? (
+        <EmptyState icon="book" title="Nothing on the board" description={read(noteSearch) ? 'No note matches that search.' : 'Post the first note: something worth not rediscovering.'} />
+      ) : (
+        <List label={`Notes (${rows.length})`}>
+          {rows.map((n) => (
+            <ListItem key={n.key} icon="file-text" title={n.title} description={`${n.key} · ${n.mine ? 'you' : n.owner} · ${n.project}`} onPress={() => openNote(n.key)}>
+              <RelativeTime at={n.updatedAt} format="short" muted />
+            </ListItem>
+          ))}
+        </List>
+      )}
+    </Stack>
+  )
+}
+
+function NoteView() {
+  const n = read(note)!
+  const working = read(busy)
+  return (
+    <Stack gap="md">
+      {back('Board', () => set(note, null))}
+      <Stack gap="xs">
+        <Heading level={2}>{n.title}</Heading>
+        <Row gap="xs" wrap>
+          <Badge>{n.project}</Badge>
+          <Text muted size="xs">{n.key} · by {n.mine ? 'you' : n.owner} · revision {n.revision} · </Text>
+          <RelativeTime at={n.updatedAt} format="short" muted />
+        </Row>
+      </Stack>
+      <Separator />
+      <Markdown content={n.text} />
+      {n.mine ? (
+        read(removingNote) ? (
+          <Callout tone="warning" title={`Remove ${n.key}?`}>
+            <Stack gap="sm">
+              <Text size="sm">It is gone for everyone, agents included.</Text>
+              <Row gap="xs">
+                <Button tone="danger" size="sm" disabled={working} onPress={removeNote}>Remove it</Button>
+                <Button variant="ghost" size="sm" onPress={() => set(removingNote, false)}>Cancel</Button>
+              </Row>
+            </Stack>
+          </Callout>
+        ) : (
+          <Row gap="xs">
+            <Button size="sm" variant="outline" icon="edit" onPress={() => set(noteDraft, { key: n.key, title: n.title, text: n.text, project: n.project, editing: true })}>Edit</Button>
+            <Button size="sm" variant="ghost" onPress={() => set(removingNote, true)}>Remove</Button>
+          </Row>
+        )
+      ) : (
+        <Text muted size="xs">Only {n.owner} can change this note.</Text>
+      )}
+    </Stack>
+  )
+}
+
+function NoteEditor() {
+  const d = read(noteDraft)!
+  const working = read(busy)
+  const edit = (patch: Partial<NoteDraft>) => set(noteDraft, { ...d, ...patch })
+  const keyOk = /^[a-z0-9][a-z0-9._/-]{0,60}$/i.test(d.key.trim())
+  return (
+    <Stack gap="md">
+      {back(d.editing ? 'Note' : 'Board', () => set(noteDraft, null))}
+      <Heading level={2}>{d.editing ? 'Edit note' : 'New note'}</Heading>
+      <Input label="Key" placeholder="e.g. docuflow/invoice-fields" maxLength={61} disabled={d.editing} invalid={!!d.key && !keyOk}
+        value={d.key} onChange={(v) => edit({ key: v })} />
+      {!d.editing ? <Text muted size="xs">Names the subject, not the date. Writing to the same key later updates it.</Text> : null}
+      <Input label="Title" placeholder="One line saying what this is" maxLength={120} value={d.title} onChange={(v) => edit({ title: v })} />
+      <Input label="Scope" placeholder="general" maxLength={40} value={d.project} onChange={(v) => edit({ project: v })} />
+      <Textarea label="Note" placeholder="What you learned. Point at files by name; no secrets or customer data." rows={10}
+        maxLength={8000} value={d.text} onChange={(v) => edit({ text: v })} />
+      <Row justify="between">
+        <Text muted size="xs">{d.text.length}/8000 · everyone on the relay can read it</Text>
+        <Row gap="xs">
+          <Button variant="ghost" onPress={() => set(noteDraft, null)}>Cancel</Button>
+          <Button disabled={working || !keyOk || !d.title.trim() || !d.text.trim()} onPress={saveNote}>Save</Button>
+        </Row>
+      </Row>
+    </Stack>
+  )
+}
+
+function PeopleView() {
+  const p = read(people)
+  const working = read(busy)
+  if (!p) {
+    loadOnce('people', loadPeople)
+    return <Text muted>Loading who is around…</Text>
+  }
+  const theirs = p.windows.filter((w) => !w.mine)
+  const mine = p.windows.filter((w) => w.mine)
+  const describe = (w: People['windows'][number]) =>
+    `${w.project ? `[${w.project}] ` : ''}${w.label ? `${w.label} · ` : ''}${w.presence}`
+  return (
+    <Stack gap="md">
+      <Row justify="between">
+        <Text muted size="sm">Press someone to start a channel with them.</Text>
+        <IconButton icon="refresh" label="Refresh" size="sm" variant="ghost" disabled={working} onPress={() => run(loadPeople)} />
+      </Row>
+      {p.rooms.length ? (
+        <List label={`Rooms you can join (${p.rooms.length})`}>
+          {p.rooms.map((r) => (
+            <ListItem key={r.name} icon="layers" title={r.topic} description={`${r.name} · ${r.people} in it`}>
+              <Button size="sm" variant="outline" disabled={working} onPress={() => run(async () => {
+                await plugin.request('relay.join', { name: r.name })
+                await openThread(r.name)
+              })}>Join</Button>
+            </ListItem>
+          ))}
+        </List>
+      ) : null}
+      <List label={`Agents online (${theirs.length})`}>
+        {theirs.length ? theirs.map((w) => (
+          <ListItem key={w.address} icon="bot" title={w.address} description={describe(w)} onPress={() => startCompose([w.address])} />
+        )) : <Text muted size="sm">No teammate has a window open right now. Messages wait for them.</Text>}
+      </List>
+      <List label="Teammates">
+        {p.accounts.filter((a) => !a.me).map((a) => (
+          <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={a.live ? 'online' : 'offline'} onPress={() => startCompose([a.name])} />
+        ))}
+      </List>
+      {mine.length ? (
+        <List label={`Your windows (${mine.length})`}>
+          {mine.map((w) => <ListItem key={w.address} icon="terminal" title={w.address} description={describe(w)} />)}
+        </List>
+      ) : null}
     </Stack>
   )
 }
