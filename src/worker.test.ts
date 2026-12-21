@@ -115,6 +115,19 @@ test('sign in, go live, and count a teammate message', async () => {
   await flush()
   assert.equal((await worker.request('relay.state')).unread, 1)
 
+  // So is what this account typed in its own panel (author without a window number).
+  ws.message({ type: 'message', channel: 'hari-1-docuflow-1', id: 14, from: 'hari', turn: 5, at: 7 })
+  // Joins and closes are not counted.
+  ws.message({ type: 'joined', channel: 'hari-1-docuflow-1', from: 'cara-1' })
+  await flush()
+  assert.equal((await worker.request('relay.state')).unread, 1)
+  // A new channel to us is.
+  ws.message({ type: 'opened', channel: 'leo-2-git-1', id: 20, from: 'leo-2', turn: 1, at: 8 })
+  await flush()
+  assert.equal((await worker.request('relay.state')).unread, 2)
+  const toasts = host.callsOf('notifications.show') as { body: string }[]
+  assert.match(toasts[toasts.length - 1].body, /^New channel #20/)
+
   const read = await worker.request('relay.markRead')
   assert.equal(read.unread, 0)
   assert.equal(lastStatus(host).text, 'Relay')

@@ -178,9 +178,12 @@ async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<vo
     }
     return change(orca, L, {})
   }
-  if (ev.type !== 'message') return
-  // Our own windows' messages are not news.
-  if (L.state.account && String(ev.from).startsWith(`${L.state.account}-`)) return
+  // A new channel to you, or a new message in one, is news; joins and closes are not (yet).
+  if (ev.type !== 'message' && ev.type !== 'opened') return
+  // Our own windows' and our own panel's messages are not news.
+  const from = String(ev.from)
+  const me = L.state.account
+  if (me && (from === me || from.startsWith(`${me}-`))) return
   const item: RelayEvent = { type: ev.type, channel: ev.channel, id: ev.id, from: ev.from, turn: ev.turn, at: ev.at || Date.now() }
   const recent = [item, ...L.state.recent.filter((r) => r.id !== item.id)].slice(0, RECENT)
   const unread = L.state.unread + 1
@@ -191,7 +194,7 @@ async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<vo
     try {
       await orca.host.call('notifications.show', {
         title: `Relay · ${item.channel}`,
-        body: `New message #${item.id} from ${item.from} (turn ${item.turn})`
+        body: `${ev.type === 'opened' ? 'New channel' : 'New message'} #${item.id} from ${item.from} (turn ${item.turn})`
       })
     } catch (e) {
       orca.log(`notification failed: ${(e as Error).message}`)
