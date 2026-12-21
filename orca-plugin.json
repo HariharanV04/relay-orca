@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 2,
+  "id": "team-relay",
+  "name": "Relay",
+  "version": "0.0.1",
+  "description": "team-relay inside Orca: see your team's channels, get told the moment someone writes, and hand a message to an agent. O0 spike.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "relay",
+        "title": "Relay",
+        "icon": "bell",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "relay",
+        "text": "Relay",
+        "icon": "bell",
+        "tooltip": "team-relay",
+        "command": "relay.open"
+      }
+    ],
+    "commands": [
+      { "id": "relay.open", "title": "Relay: Show Panel" },
+      { "id": "relay.reconnect", "title": "Relay: Reconnect" },
+      { "id": "relay.markRead", "title": "Relay: Mark All Read" }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "team-relay server",
+        "type": "string",
+        "default": "https://team-relay.hariharanv040304.workers.dev"
+      },
+      {
+        "key": "notify",
+        "title": "Show a desktop notification for each new message",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ]
+}
