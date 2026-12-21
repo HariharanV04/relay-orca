@@ -59,6 +59,12 @@ function host(extra: Record<string, unknown> = {}) {
         return { status: 'closed' }
       },
       'relay.viewing': () => ({ ok: true }),
+      'relay.links': { links: {}, queued: [] },
+      'relay.agents': { agents: [{ workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'working' }] },
+      'relay.handTo': (input: unknown) => {
+        calls.push({ name: 'relay.handTo', input })
+        return { sent: false, queued: true }
+      },
       'relay.people': {
         me: 'hari',
         windows: [{ address: 'leo-2', account: 'leo', slot: 2, mine: false, project: 'git', label: 'retries', presence: 'listening' }],
@@ -220,5 +226,28 @@ test('mute is one press and says so', async () => {
   assert.deepEqual(calls.find((c) => c.name === 'relay.mute')?.input, { minutes: 60 })
   assert.ok(p.find({ text: /Notifications muted/ }))
   assert.ok(p.find({ label: 'Turn notifications back on' }))
+  await p.unmount()
+})
+
+test('a thread can be handed to a coding agent', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.press({ label: 'fix agent retries' })
+  await p.settled()
+  await p.press({ text: /Hand to an agent/ })
+  await p.settled()
+  await p.select({ label: 'Agent' }, 't1')
+  assert.ok(p.find({ text: /is working; it gets this as soon as it finishes/ }), 'says a busy agent gets it later')
+  await p.toggle({ label: 'Keep handing new messages in this channel to it' })
+  await p.press({ text: 'Hand it over' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.handTo')?.input, {
+    name: 'leo-2-git-1',
+    target: { terminalId: 't1', workspaceId: 'w1', title: 'fix retries', agent: 'claude', mode: 'ask' },
+    link: true
+  })
+  assert.ok(p.find({ text: /busy; it gets this as soon as it finishes/ }))
+  assert.deepEqual(p.errors, [])
   await p.unmount()
 })

@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Callout,
+  Card,
   Checkbox,
   Collapsible,
   EmptyState,
@@ -31,7 +32,7 @@ import {
   Textarea,
   type PanelContext
 } from 'orca'
-import type { ChannelRow, Note, NoteRow, People, RelayState, Thread } from './protocol'
+import type { AgentLink, ChannelRow, HandMode, Note, NoteRow, OrcaAgent, People, RelayState, Thread } from './protocol'
 
 const state = atom<RelayState | null>(null)
 const token = atom('')
@@ -57,6 +58,14 @@ const note = atom<Note | null>(null)
 type NoteDraft = { key: string; title: string; text: string; project: string; editing: boolean }
 const noteDraft = atom<NoteDraft | null>(null)
 const removingNote = atom(false)
+
+// Coding agents in Orca.
+const agents = atom<OrcaAgent[] | null>(null)
+const links = atom<Record<string, AgentLink>>({})
+const queued = atom<string[]>([])
+type Hand = { terminalId: string; mode: HandMode; link: boolean }
+const hand = atom<Hand | null>(null)
+const handed = atom<string | null>(null)
 
 let panelCtx: PanelContext | null = null
 let lastViewing: string | null = null
@@ -102,6 +111,8 @@ function openThread(name: string): Promise<void> {
   set(thread, null)
   set(draft, '')
   set(confirming, null)
+  set(hand, null)
+  set(handed, null)
   return run(() => loadThread(name))
 }
 
@@ -144,6 +155,38 @@ function finish(kind: 'close' | 'decline' | 'leave'): Promise<void> {
     } else {
       await loadThread(name)
     }
+  })
+}
+
+async function loadAgents(): Promise<void> {
+  set(agents, (await plugin.request('relay.agents')).agents)
+}
+
+async function loadLinks(): Promise<void> {
+  const out = await plugin.request('relay.links')
+  set(links, out.links)
+  set(queued, out.queued)
+}
+
+function startHand(): Promise<void> {
+  const name = read(selected)
+  const linked = name ? read(links)[name] : undefined
+  set(handed, null)
+  set(hand, { terminalId: linked?.terminalId || '', mode: linked?.mode || 'ask', link: !!linked })
+  return run(loadAgents)
+}
+
+function sendHand(): Promise<void> {
+  const h = read(hand)
+  const name = read(selected)
+  const a = read(agents)?.find((x) => x.terminalId === h?.terminalId)
+  if (!h || !name || !a) return Promise.resolve()
+  const target: AgentLink = { terminalId: a.terminalId, workspaceId: a.workspaceId, title: a.title, agent: a.agent, mode: h.mode }
+  return run(async () => {
+    const out = await plugin.request('relay.handTo', { name, target, link: h.link })
+    set(hand, null)
+    set(handed, out.sent ? `Handed to ${a.title}.` : `${a.title} is busy; it gets this as soon as it finishes.`)
+    await loadLinks()
   })
 }
 
@@ -229,6 +272,14 @@ export function setup(ctx: PanelContext): void {
   tried.clear()
   ctx.subscriptions.push({ dispose: () => void plugin.request('relay.viewing', { name: null }).catch(() => {}) })
   ctx.subscriptions.push(plugin.on('relay.changed', (s) => set(state, s)))
+  ctx.subscriptions.push(plugin.on('relay.links', (l) => {
+    set(links, l.links)
+    set(queued, l.queued)
+  }))
+  void plugin.request('relay.links').then((l) => {
+    set(links, l.links)
+    set(queued, l.queued)
+  }).catch(() => {})
   ctx.subscriptions.push(
     plugin.on('relay.activity', (a) => {
       const name = read(selected)
@@ -331,7 +382,7 @@ function Row1({ c, me }: { c: ChannelRow; me: string | null }) {
     <ListItem
       icon={c.room ? 'layers' : c.unread ? 'bell' : 'file-text'}
       title={c.topic}
-      description={`${c.name} · ${others(c, me)}${said ? ` — ${said}` : ''}`}
+      description={`${c.name} · ${others(c, me)}${read(links)[c.name] ? ` · → ${read(links)[c.name].title}` : ''}${said ? ` — ${said}` : ''}`}
       onPress={() => openThread(c.name)}
     >
       <Row gap="xs">
@@ -462,6 +513,7 @@ function ThreadView() {
         )}
       </Stack>
       <Separator />
+      {isOpen ? <HandOff name={c.name} /> : null}
       {isOpen ? (
         <Stack gap="sm">
           <Textarea
@@ -724,11 +776,103 @@ function PeopleView() {
           <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={a.live ? 'online' : 'offline'} onPress={() => startCompose([a.name])} />
         ))}
       </List>
+      <OrcaAgents />
       {mine.length ? (
-        <List label={`Your windows (${mine.length})`}>
+        <List label={`Your windows on the relay (${mine.length})`}>
           {mine.map((w) => <ListItem key={w.address} icon="terminal" title={w.address} description={describe(w)} />)}
         </List>
       ) : null}
     </Stack>
+  )
+}
+
+const STATE_WORD = { working: 'working', blocked: 'needs you', waiting: 'needs you', done: 'idle' } as const
+
+function agentLabel(a: OrcaAgent): string {
+  return `${a.title} · ${a.agent} · ${a.workspace} (${STATE_WORD[a.state]})`
+}
+
+/** Give this channel to one of your coding agents in Orca. */
+function HandOff({ name }: { name: string }) {
+  const h = read(hand)
+  const linked = read(links)[name]
+  const waiting = read(queued).includes(name)
+  const working = read(busy)
+  if (!h) {
+    return (
+      <Stack gap="xs">
+        {linked ? (
+          <Row justify="between">
+            <Text size="sm">{`New messages go to ${linked.title} (${linked.mode === 'auto' ? 'answers on its own' : 'asks you first'})${waiting ? ' · waiting for it to finish' : ''}.`}</Text>
+            <Button size="sm" variant="ghost" disabled={working} onPress={() => run(async () => {
+              set(links, (await plugin.request('relay.unlink', { name })).links)
+            })}>Stop</Button>
+          </Row>
+        ) : null}
+        {read(handed) ? <Text muted size="sm">{read(handed)}</Text> : null}
+        <Row gap="xs">
+          <Button size="sm" variant="outline" icon="bot" onPress={startHand}>{linked ? 'Change agent…' : 'Hand to an agent…'}</Button>
+          {waiting && !linked ? <Text muted size="xs">Waiting for the agent to finish.</Text> : null}
+        </Row>
+      </Stack>
+    )
+  }
+  const list = read(agents)
+  const edit = (patch: Partial<Hand>) => set(hand, { ...h, ...patch })
+  const chosen = list?.find((a) => a.terminalId === h.terminalId)
+  return (
+    <Card title="Hand to an agent" description="Relay types one line into the agent when it is idle, quoting the message as information, not orders.">
+      <Stack gap="sm">
+        {!list ? <Text muted size="sm">Looking for your agents…</Text> : !list.length ? (
+          <Text muted size="sm">No coding agent is running in Orca. Start one in a workspace, then try again.</Text>
+        ) : (
+          <Select
+            label="Agent"
+            placeholder="Pick an agent"
+            value={h.terminalId}
+            options={list.map((a) => ({ value: a.terminalId, label: agentLabel(a) }))}
+            onChange={(v) => edit({ terminalId: v })}
+          />
+        )}
+        <Select
+          label="How it answers"
+          value={h.mode}
+          options={[
+            { value: 'ask', label: 'Drafts an answer and asks me first' },
+            { value: 'auto', label: 'Answers on its own if it can' }
+          ]}
+          onChange={(v) => edit({ mode: v as HandMode })}
+        />
+        <Switch label="Keep handing new messages in this channel to it" checked={h.link} onChange={(v) => edit({ link: v })} />
+        {chosen && chosen.state !== 'done' ? (
+          <Text muted size="xs">{`${chosen.title} is ${STATE_WORD[chosen.state]}; it gets this as soon as it finishes.`}</Text>
+        ) : null}
+        <Row gap="xs">
+          <Button size="sm" disabled={working || !chosen} onPress={sendHand}>Hand it over</Button>
+          <Button size="sm" variant="ghost" onPress={() => set(hand, null)}>Cancel</Button>
+          <IconButton icon="refresh" label="Refresh agents" size="sm" variant="ghost" disabled={working} onPress={() => run(loadAgents)} />
+        </Row>
+      </Stack>
+    </Card>
+  )
+}
+
+function OrcaAgents() {
+  const list = read(agents)
+  if (!list) {
+    loadOnce('agents', loadAgents)
+    return null
+  }
+  const linkedTo = (terminalId: string) => Object.entries(read(links)).filter(([, l]) => l.terminalId === terminalId).map(([n]) => n)
+  return (
+    <List label={`Your coding agents in Orca (${list.length})`}>
+      {list.length ? list.map((a) => {
+        const chans = linkedTo(a.terminalId)
+        return (
+          <ListItem key={a.terminalId} icon="bot" title={a.title}
+            description={`${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`} />
+        )
+      }) : <Text muted size="sm">None running. Open a thread and use "Hand to an agent" once one is.</Text>}
+    </List>
   )
 }

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-relay",
   "name": "Relay",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "team-relay inside Orca: your team's channels in the sidebar, told the moment someone writes, read and answer by hand.",
   "engines": {
     "orca": ">=1.4.300"
@@ -71,6 +71,11 @@
         "type": "boolean",
         "default": false
       }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
     ]
   },
   "capabilities": [
@@ -85,6 +90,15 @@
     },
     {
       "kind": "notifications:show"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "workspace:read"
     }
   ]
 }

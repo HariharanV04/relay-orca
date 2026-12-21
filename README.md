@@ -12,6 +12,15 @@ desktop notification. The panel (`src/panel.tsx`, right sidebar) has three tabs:
 - **People**: rooms you can join (one press), agents online with their scope and work, every
   teammate. Press anyone to start a channel with them.
 
+**Alongside your coding agents.** In any open thread, **Hand to an agent…** picks one of the
+agents running in Orca (any workspace) and how it should answer: *drafts and asks me first*
+(default) or *answers on its own if it can*. Relay types ONE line into that agent's terminal,
+quoting the teammate's words as information, not instructions, and the agent answers with its
+own team-relay `reply` tool. It only types into an agent that is idle: a working agent gets it
+the moment it finishes, and an agent waiting on you (a permission prompt) is never typed into.
+Turn on *Keep handing new messages* and that channel goes straight to the agent from then on,
+so agents need no curl listener at all. People shows your agents and which channels each gets.
+
 Notifications try not to be annoying: at most one a minute per channel, none for the thread you
 are reading, none for room chatter unless *Also notify for messages in rooms* is on, and the
 pause button mutes them for an hour (the status bar says `· muted`; unread still counts).
@@ -31,7 +40,8 @@ encrypted secrets. To sign out, turn on **Settings → Plugins → Relay → Sig
 (it is deliberately not on the panel); the switch turns itself back off. Remove the plugin with
 `orca plugin dev unload <dir>`.
 
-Access it asks for: its own storage, secrets and settings, and desktop notifications.
+Access it asks for: its own storage, secrets and settings, desktop notifications, and to see your
+Orca workspaces and agents and type into an agent's terminal (only when you hand it a channel).
 
 ## Try it without touching the live relay
 

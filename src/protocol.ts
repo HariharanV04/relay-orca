@@ -92,6 +92,22 @@ export type Thread = {
   more: boolean
 }
 
+/** A coding agent running in an Orca terminal. */
+export type OrcaAgent = {
+  workspaceId: string
+  workspace: string
+  terminalId: string
+  title: string
+  agent: string
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+}
+
+/** ask: the agent drafts and waits for your OK. auto: it answers on its own if it can. */
+export type HandMode = 'ask' | 'auto'
+
+/** A channel whose new messages go straight to one agent. */
+export type AgentLink = { terminalId: string; workspaceId: string; title: string; agent: string; mode: HandMode }
+
 declare module 'orca' {
   interface PluginRequests {
     'relay.state': { output: RelayState }
@@ -117,6 +133,15 @@ declare module 'orca' {
     'relay.removeNote': { input: { key: string }; output: { removed: boolean } }
     /** Mute toasts for this many minutes; 0 unmutes. */
     'relay.mute': { input: { minutes: number }; output: RelayState }
+    'relay.agents': { output: { agents: OrcaAgent[] } }
+    /** Types a short prompt about the channel into the agent's terminal, now if it is idle,
+     *  otherwise as soon as it is. `link` keeps doing it for every new message. */
+    'relay.handTo': {
+      input: { name: string; target: AgentLink; link: boolean }
+      output: { sent: boolean; queued: boolean }
+    }
+    'relay.unlink': { input: { name: string }; output: { links: Record<string, AgentLink> } }
+    'relay.links': { output: { links: Record<string, AgentLink>; queued: string[] } }
     /** The thread the person is looking at, so it is not also announced by a toast. */
     'relay.viewing': { input: { name: string | null }; output: { ok: boolean } }
   }
@@ -124,5 +149,6 @@ declare module 'orca' {
     'relay.changed': RelayState
     /** Something happened in one of your channels: refresh what shows it. */
     'relay.activity': { type: string; channel: string }
+    'relay.links': { links: Record<string, AgentLink>; queued: string[] }
   }
 }
