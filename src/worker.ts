@@ -3,7 +3,7 @@
 // turns each push into an unread count on the status bar, a desktop notification and a post to
 // open panels. Orca keeps it running while the plugin is enabled (it has a status bar item).
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { RelayEvent, RelayState } from './protocol'
+import type { ChannelRow, RelayEvent, RelayState } from './protocol'
 
 const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
@@ -26,6 +26,9 @@ type Live = {
   attempt: number
   generation: number
   state: RelayState
+  /** One unread refresh at a time; a request during one runs it once more after. */
+  refreshing: Promise<void> | null
+  again: boolean
 }
 
 let live: Live | null = null
@@ -39,6 +42,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     retry: null,
     attempt: 0,
     generation: 0,
+    refreshing: null,
+    again: false,
     state: {
       signedIn: false,
       account: null,
@@ -63,13 +68,42 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await connect(orca, L)
     return L.state
   })
-  orca.panels.handle('relay.signOut', async () => {
-    await orca.secrets.delete('token')
-    stop(L)
-    await change(orca, L, { signedIn: false, account: null, connection: 'signed-out', detail: '' })
-    return L.state
-  })
   orca.panels.handle('relay.markRead', () => markRead(orca, L))
+
+  // O2: the panel's inbox and threads, through the server's JSON API (src/api.js there).
+  orca.panels.handle('relay.channels', async ({ state }) => {
+    const out = (await api(orca, L, 'GET', `/api/channels?state=${state === 'closed' ? 'closed' : 'open'}`)) as { channels: ChannelRow[] }
+    if (state !== 'closed') await setUnread(orca, L, total(out.channels))
+    return out
+  })
+  orca.panels.handle('relay.thread', async ({ name, before }) => {
+    const q = typeof before === 'number' ? `?before=${before}` : ''
+    return api(orca, L, 'GET', `/api/channels/${encodeURIComponent(name)}${q}`) as never
+  })
+  orca.panels.handle('relay.read', async ({ name }) => {
+    const out = (await api(orca, L, 'POST', `/api/channels/${encodeURIComponent(name)}/read`, {})) as { lastReadId: number }
+    void refreshUnread(orca, L)
+    return { lastReadId: out.lastReadId }
+  })
+  orca.panels.handle('relay.reply', async ({ name, text }) => {
+    const out = (await api(orca, L, 'POST', `/api/channels/${encodeURIComponent(name)}/reply`, { text })) as {
+      id: number; turn: number; closed: boolean
+    }
+    void refreshUnread(orca, L)
+    return { id: out.id, turn: out.turn, closed: out.closed }
+  })
+  orca.panels.handle('relay.close', async ({ name, decline, reason }) => {
+    const out = (await api(orca, L, 'POST', `/api/channels/${encodeURIComponent(name)}/close`, { decline: !!decline, reason: reason || '' })) as {
+      status: string
+    }
+    void refreshUnread(orca, L)
+    return { status: out.status }
+  })
+  orca.panels.handle('relay.leave', async ({ name }) => {
+    const out = (await api(orca, L, 'POST', `/api/channels/${encodeURIComponent(name)}/leave`, {})) as { status: string }
+    void refreshUnread(orca, L)
+    return { status: out.status }
+  })
   orca.panels.handle('relay.reconnect', async () => {
     await connect(orca, L)
     return L.state
@@ -94,10 +128,81 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   orca.settings.onDidChange((c) => {
     if (c.key === 'serverUrl') void connect(orca, L)
+    if (c.key === 'signOut') void signOutIfAsked(orca, L)
   })
 
+  // Signing out lives in Settings (a switch), not on the panel, so it cannot be hit by accident.
+  if (await signOutIfAsked(orca, L)) return
   // Not awaited: activate returns at once and the connection comes up in the background.
   void connect(orca, L)
+}
+
+async function signOutIfAsked(orca: OrcaWorkerApi, L: Live): Promise<boolean> {
+  if ((await orca.settings.get('signOut')) !== true) return false
+  await orca.secrets.delete('token')
+  stop(L)
+  await orca.storage.set('unread', 0)
+  await orca.storage.set('recent', [])
+  await change(orca, L, { signedIn: false, account: null, connection: 'signed-out', detail: 'Signed out.', unread: 0, recent: [] })
+  // Back off, so the switch is ready for next time and signing in again works.
+  await orca.settings.set('signOut', false)
+  return true
+}
+
+/** One call to the server's JSON API with the stored token. Errors reach the panel with a code. */
+async function api(orca: OrcaWorkerApi, L: Live, method: string, path: string, body?: unknown): Promise<unknown> {
+  const token = await orca.secrets.get('token')
+  if (!token) throw coded('not_permitted', 'Sign in first.')
+  let r: Response
+  try {
+    r = await net.fetch(`${await serverUrl(orca)}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    })
+  } catch (e) {
+    throw coded('unavailable', `Could not reach team-relay (${(e as Error).message}).`)
+  }
+  let data: { error?: string } = {}
+  try {
+    data = (await r.json()) as { error?: string }
+  } catch {}
+  if (r.status === 401) {
+    await change(orca, L, { connection: 'refused', detail: 'team-relay refused the stored token. Sign in again.' })
+    throw coded('not_permitted', 'team-relay refused the stored token.')
+  }
+  if (!r.ok) throw coded(r.status >= 500 ? 'unavailable' : 'invalid_params', data.error || `team-relay answered HTTP ${r.status}.`)
+  return data
+}
+
+const total = (rows: ChannelRow[]): number => rows.reduce((n, c) => n + (c.unread || 0), 0)
+
+async function setUnread(orca: OrcaWorkerApi, L: Live, unread: number): Promise<void> {
+  if (unread === L.state.unread) return
+  await orca.storage.set('unread', unread)
+  await change(orca, L, { unread })
+}
+
+/** The server is the truth for unread: reading in the panel, or by an agent, lowers it. */
+function refreshUnread(orca: OrcaWorkerApi, L: Live): Promise<void> {
+  if (L.refreshing) {
+    L.again = true
+    return L.refreshing
+  }
+  L.refreshing = (async () => {
+    do {
+      L.again = false
+      try {
+        const out = (await api(orca, L, 'GET', '/api/channels?state=open')) as { channels: ChannelRow[] }
+        await setUnread(orca, L, total(out.channels))
+      } catch (e) {
+        orca.log(`unread refresh: ${(e as Error).message}`)
+      }
+    } while (L.again)
+  })().finally(() => {
+    L.refreshing = null
+  })
+  return L.refreshing
 }
 
 export function deactivate(): void {
@@ -152,7 +257,7 @@ async function connect(orca: OrcaWorkerApi, L: Live): Promise<void> {
         if (ws.readyState === 1) ws.send('ping')
       } catch {}
     }, PING_MS)
-    void change(orca, L, { connection: 'live', detail: '' })
+    void change(orca, L, { connection: 'live', detail: '' }).then(() => refreshUnread(orca, L))
   })
   ws.addEventListener('message', (e: MessageEvent) => {
     if (gen !== L.generation || e.data === 'pong') return
@@ -173,23 +278,28 @@ async function connect(orca: OrcaWorkerApi, L: Live): Promise<void> {
 
 async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<void> {
   if (ev.type === 'hello') {
-    if (typeof (ev as unknown as { account?: string }).account === 'string') {
-      L.state.account = (ev as unknown as { account: string }).account
-    }
+    const account = (ev as unknown as { account?: string }).account
+    if (typeof account === 'string') L.state.account = account
     return change(orca, L, {})
   }
-  // A new channel to you, or a new message in one, is news; joins and closes are not (yet).
-  if (ev.type !== 'message' && ev.type !== 'opened') return
-  // Our own windows' and our own panel's messages are not news.
+  if (!['message', 'opened', 'joined', 'left', 'closed'].includes(ev.type)) return
+  // Open panels refresh whatever shows this channel.
+  orca.panels.post('relay.activity', { type: ev.type, channel: String(ev.channel) })
   const from = String(ev.from)
   const me = L.state.account
-  if (me && (from === me || from.startsWith(`${me}-`))) return
+  const mine = !!me && (from === me || from.startsWith(`${me}-`))
+  // Only a new channel to you, or a new message in one, from someone else, is news.
+  if ((ev.type !== 'message' && ev.type !== 'opened') || mine) {
+    void refreshUnread(orca, L)
+    return
+  }
   const item: RelayEvent = { type: ev.type, channel: ev.channel, id: ev.id, from: ev.from, turn: ev.turn, at: ev.at || Date.now() }
   const recent = [item, ...L.state.recent.filter((r) => r.id !== item.id)].slice(0, RECENT)
-  const unread = L.state.unread + 1
   await orca.storage.set('recent', recent as never)
-  await orca.storage.set('unread', unread)
-  await change(orca, L, { recent, unread })
+  // Counted at once so the status bar moves now; the server's count replaces it a moment later.
+  await orca.storage.set('unread', L.state.unread + 1)
+  await change(orca, L, { recent, unread: L.state.unread + 1 })
+  void refreshUnread(orca, L)
   if ((await orca.settings.get('notify')) !== false) {
     try {
       await orca.host.call('notifications.show', {
@@ -203,8 +313,12 @@ async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<vo
 }
 
 async function markRead(orca: OrcaWorkerApi, L: Live): Promise<RelayState> {
-  await orca.storage.set('unread', 0)
-  await change(orca, L, { unread: 0 })
+  const out = (await api(orca, L, 'GET', '/api/channels?state=open')) as { channels: ChannelRow[] }
+  for (const c of out.channels.filter((c) => c.unread > 0)) {
+    await api(orca, L, 'POST', `/api/channels/${encodeURIComponent(c.name)}/read`, {})
+  }
+  await setUnread(orca, L, 0)
+  orca.panels.post('relay.activity', { type: 'read', channel: '*' })
   return L.state
 }
 

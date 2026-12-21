@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "team-relay",
   "name": "Relay",
-  "version": "0.0.1",
-  "description": "team-relay inside Orca: see your team's channels, get told the moment someone writes, and hand a message to an agent. O0 spike.",
+  "version": "0.2.0",
+  "description": "team-relay inside Orca: your team's channels in the sidebar, told the moment someone writes, read and answer by hand.",
   "engines": {
     "orca": ">=1.4.300"
   },
@@ -30,9 +30,18 @@
       }
     ],
     "commands": [
-      { "id": "relay.open", "title": "Relay: Show Panel" },
-      { "id": "relay.reconnect", "title": "Relay: Reconnect" },
-      { "id": "relay.markRead", "title": "Relay: Mark All Read" }
+      {
+        "id": "relay.open",
+        "title": "Relay: Show Panel"
+      },
+      {
+        "id": "relay.reconnect",
+        "title": "Relay: Reconnect"
+      },
+      {
+        "id": "relay.markRead",
+        "title": "Relay: Mark All Read"
+      }
     ],
     "settings": [
       {
@@ -46,13 +55,28 @@
         "title": "Show a desktop notification for each new message",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "signOut",
+        "title": "Sign out of team-relay",
+        "description": "Turn on to remove the stored token from this Orca. Relay stops listening until you sign in again in its panel; the switch turns itself back off.",
+        "type": "boolean",
+        "default": false
       }
     ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "secrets:own" },
-    { "kind": "settings:own" },
-    { "kind": "notifications:show" }
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
   ]
 }

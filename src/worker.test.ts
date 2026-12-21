@@ -34,16 +34,47 @@ class FakeSocket {
 }
 
 const GOOD = 'g'.repeat(43)
-const flush = () => new Promise((r) => setTimeout(r, 5))
+const flush = () => new Promise((r) => setTimeout(r, 10))
 
-function fakeNet(ticketStatus: () => number) {
+/** A tiny team-relay: the ticket route and the panel API, with channels you can change. */
+function fakeNet(opts: { ticket?: () => number } = {}) {
   FakeSocket.all = []
   const timers: { fn: () => void; ms: number }[] = []
+  const server = {
+    channels: [] as { name: string; unread: number }[],
+    calls: [] as string[],
+    replies: [] as { name: string; text: string }[]
+  }
   main.net.fetch = async (url: string, init?: RequestInit) => {
     const auth = (init?.headers as Record<string, string>)?.Authorization || ''
-    const status = auth === `Bearer ${GOOD}` ? ticketStatus() : 401
-    const body = JSON.stringify({ account: 'hari', url: 'wss://relay.test/live?account=hari&ticket=t1', expires_in: 300 })
-    return new Response(status === 200 ? body : 'no', { status })
+    const method = init?.method || 'GET'
+    const path = url.replace(/^https?:\/\/[^/]+/, '')
+    server.calls.push(`${method} ${path}`)
+    if (auth !== `Bearer ${GOOD}`) return new Response('{"error":"Unauthorized"}', { status: 401 })
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status })
+    if (path === '/live/ticket') {
+      const status = opts.ticket ? opts.ticket() : 200
+      return status === 200 ? json({ account: 'hari', url: 'wss://relay.test/live?account=hari&ticket=t1', expires_in: 300 }) : json({}, status)
+    }
+    if (path.startsWith('/api/channels?state=')) return json({ channels: server.channels })
+    const m = path.match(/^\/api\/channels\/([^/?]+)(?:\/(\w+))?/)
+    if (m) {
+      const name = decodeURIComponent(m[1])
+      if (m[2] === 'read') {
+        const c = server.channels.find((c) => c.name === name)
+        if (c) c.unread = 0
+        return json({ name, lastReadId: 9 })
+      }
+      if (m[2] === 'reply') {
+        const body = JSON.parse(String(init?.body || '{}'))
+        if (!body.text) return json({ error: 'text: 1-32000 chars', code: 'refused' }, 400)
+        server.replies.push({ name, text: body.text })
+        return json({ name, id: 50, turn: 3, closed: false })
+      }
+      if (m[2] === 'close') return json({ name, status: JSON.parse(String(init?.body)).decline ? 'declined' : 'closed', changed: true })
+      if (!m[2]) return json({ channel: { name }, messages: [], more: false })
+    }
+    return json({ error: 'Not found' }, 404)
   }
   main.net.socket = (url: string) => new FakeSocket(url) as unknown as WebSocket
   main.net.setTimeout = (fn: () => void, ms: number) => {
@@ -53,7 +84,7 @@ function fakeNet(ticketStatus: () => number) {
   main.net.clearTimeout = () => {}
   main.net.setInterval = () => 1
   main.net.clearInterval = () => {}
-  return timers
+  return { timers, server }
 }
 
 function lastStatus(host: ReturnType<typeof mockHost>) {
@@ -62,7 +93,7 @@ function lastStatus(host: ReturnType<typeof mockHost>) {
 }
 
 test('with no token it asks to sign in', async () => {
-  fakeNet(() => 200)
+  fakeNet()
   const host = mockHost()
   const worker = await mountWorker(main, { host })
   await flush()
@@ -70,11 +101,12 @@ test('with no token it asks to sign in', async () => {
   assert.equal(s.connection, 'signed-out')
   assert.equal(lastStatus(host).text, 'Relay · sign in')
   assert.equal(FakeSocket.all.length, 0)
+  await assert.rejects(worker.request('relay.channels', { state: 'open' }), /Sign in first/)
   await worker.deactivate()
 })
 
 test('a refused or short token is not stored', async () => {
-  fakeNet(() => 200)
+  fakeNet()
   const host = mockHost()
   const worker = await mountWorker(main, { host })
   await assert.rejects(worker.request('relay.signIn', { token: 'short' }), /does not look like/)
@@ -83,8 +115,8 @@ test('a refused or short token is not stored', async () => {
   await worker.deactivate()
 })
 
-test('sign in, go live, and count a teammate message', async () => {
-  fakeNet(() => 200)
+test('sign in, go live, and count a teammate message from the server', async () => {
+  const { server } = fakeNet()
   const host = mockHost()
   const worker = await mountWorker(main, { host })
   await worker.request('relay.signIn', { token: GOOD })
@@ -97,6 +129,7 @@ test('sign in, go live, and count a teammate message', async () => {
   assert.equal(lastStatus(host).text, 'Relay')
 
   ws.message({ type: 'hello', account: 'hari', kind: 'orca', at: 1 })
+  server.channels = [{ name: 'hari-1-docuflow-1', unread: 1 }]
   ws.message({ type: 'message', channel: 'hari-1-docuflow-1', id: 12, from: 'leo-2', turn: 3, at: 5 })
   await flush()
   const s = await worker.request('relay.state')
@@ -107,41 +140,80 @@ test('sign in, go live, and count a teammate message', async () => {
   const toast = host.callsOf('notifications.show') as { title: string; body: string }[]
   assert.equal(toast.length, 1)
   assert.match(toast[0].body, /#12 from leo-2/)
-  assert.equal(host.data().storage.unread, 1)
-  assert.ok(worker.posts.some((p) => p.event === 'relay.changed'))
+  assert.ok(worker.posts.some((p) => p.event === 'relay.activity' && (p.payload as { channel: string }).channel === 'hari-1-docuflow-1'))
 
-  // Our own windows' messages are not news.
+  // Our own windows and our own panel are not news, and neither are joins.
   ws.message({ type: 'message', channel: 'hari-1-docuflow-1', id: 13, from: 'hari-2', turn: 4, at: 6 })
-  await flush()
-  assert.equal((await worker.request('relay.state')).unread, 1)
-
-  // So is what this account typed in its own panel (author without a window number).
   ws.message({ type: 'message', channel: 'hari-1-docuflow-1', id: 14, from: 'hari', turn: 5, at: 7 })
-  // Joins and closes are not counted.
   ws.message({ type: 'joined', channel: 'hari-1-docuflow-1', from: 'cara-1' })
   await flush()
   assert.equal((await worker.request('relay.state')).unread, 1)
-  // A new channel to us is.
+  assert.equal(host.callsOf('notifications.show').length, 1)
+
+  // A new channel to us is news; the server's count follows.
+  server.channels = [{ name: 'hari-1-docuflow-1', unread: 1 }, { name: 'leo-2-git-1', unread: 1 }]
   ws.message({ type: 'opened', channel: 'leo-2-git-1', id: 20, from: 'leo-2', turn: 1, at: 8 })
   await flush()
   assert.equal((await worker.request('relay.state')).unread, 2)
   const toasts = host.callsOf('notifications.show') as { body: string }[]
   assert.match(toasts[toasts.length - 1].body, /^New channel #20/)
 
+  // Mark all read reads every unread channel on the server.
   const read = await worker.request('relay.markRead')
   assert.equal(read.unread, 0)
+  assert.ok(server.calls.includes('POST /api/channels/hari-1-docuflow-1/read'))
+  assert.ok(server.calls.includes('POST /api/channels/leo-2-git-1/read'))
   assert.equal(lastStatus(host).text, 'Relay')
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
 
+test('the panel reads, replies and closes through the worker', async () => {
+  const { server } = fakeNet()
+  const host = mockHost({ secrets: { token: GOOD } })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  server.channels = [{ name: 'leo-2-git-1', unread: 2 }]
+  const list = await worker.request('relay.channels', { state: 'open' })
+  assert.equal(list.channels.length, 1)
+  assert.equal((await worker.request('relay.state')).unread, 2)
+
+  await worker.request('relay.thread', { name: 'leo-2-git-1', before: 40 })
+  assert.ok(server.calls.includes('GET /api/channels/leo-2-git-1?before=40'))
+  await worker.request('relay.read', { name: 'leo-2-git-1' })
+  await flush()
+  assert.equal((await worker.request('relay.state')).unread, 0)
+
+  const sent = await worker.request('relay.reply', { name: 'leo-2-git-1', text: 'On it.' })
+  assert.equal(sent.id, 50)
+  assert.deepEqual(server.replies, [{ name: 'leo-2-git-1', text: 'On it.' }])
+  await assert.rejects(worker.request('relay.reply', { name: 'leo-2-git-1', text: '' }), /text: 1-32000/)
+  assert.equal((await worker.request('relay.close', { name: 'leo-2-git-1', decline: true })).status, 'declined')
+  await worker.deactivate()
+})
+
+test('the sign-out switch in Settings removes the token and turns itself off', async () => {
+  fakeNet()
+  const host = mockHost({ secrets: { token: GOOD }, settings: { signOut: true }, storage: { unread: 4 } })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const s = await worker.request('relay.state')
+  assert.equal(s.connection, 'signed-out')
+  assert.equal(s.unread, 0)
+  assert.deepEqual(host.data().secrets, {})
+  assert.equal(host.data().settings.signOut, false)
+  assert.equal(FakeSocket.all.length, 0)
+  await worker.deactivate()
+})
+
 test('the notify setting turns toasts off', async () => {
-  fakeNet(() => 200)
+  const { server } = fakeNet()
   const host = mockHost({ secrets: { token: GOOD }, settings: { notify: false } })
   const worker = await mountWorker(main, { host })
   await flush()
   const ws = FakeSocket.all[0]
   ws.fire('open')
+  server.channels = [{ name: 'c-1', unread: 1 }]
   ws.message({ type: 'message', channel: 'c-1', id: 1, from: 'leo-1', turn: 2, at: 1 })
   await flush()
   assert.equal((await worker.request('relay.state')).unread, 1)
@@ -150,7 +222,7 @@ test('the notify setting turns toasts off', async () => {
 })
 
 test('a dropped socket goes offline and schedules a reconnect', async () => {
-  const timers = fakeNet(() => 200)
+  const { timers } = fakeNet()
   const host = mockHost({ secrets: { token: GOOD } })
   const worker = await mountWorker(main, { host })
   await flush()
@@ -169,7 +241,7 @@ test('a dropped socket goes offline and schedules a reconnect', async () => {
 })
 
 test('a stored token the server now refuses asks to sign in again', async () => {
-  fakeNet(() => 401)
+  fakeNet({ ticket: () => 401 })
   const host = mockHost({ secrets: { token: GOOD } })
   const worker = await mountWorker(main, { host })
   await flush()
