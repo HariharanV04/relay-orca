@@ -22,6 +22,9 @@ export type RelayState = {
   server: string
   /** Toasts are off until this time (ms); 0 when not muted. Unread still counts. */
   mutedUntil: number
+  /** This plugin's version, and a newer released one when there is one. */
+  version: string
+  latest: string | null
 }
 
 export type People = {

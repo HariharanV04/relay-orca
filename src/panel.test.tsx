@@ -5,7 +5,7 @@ import type { ChannelRow, RelayState, Thread } from './protocol'
 
 const live: RelayState = {
   signedIn: true, account: 'hari', connection: 'live', detail: '', unread: 1, recent: [],
-  server: 'https://relay.test', mutedUntil: 0
+  server: 'https://relay.test', mutedUntil: 0, version: '0.4.2', latest: null
 }
 
 function row(name: string, topic: string, over: Partial<ChannelRow> = {}): ChannelRow {
@@ -221,11 +221,11 @@ test('mute is one press and says so', async () => {
   const { h, calls } = host()
   const p = await mount(panel, { host: h })
   await p.settled()
-  await p.press({ label: 'Mute notifications for 1 hour' })
+  await p.press({ text: 'Mute 1 h' })
   await p.settled()
   assert.deepEqual(calls.find((c) => c.name === 'relay.mute')?.input, { minutes: 60 })
   assert.ok(p.find({ text: /Notifications muted/ }))
-  assert.ok(p.find({ label: 'Turn notifications back on' }))
+  assert.ok(p.find({ text: 'Unmute' }))
   await p.unmount()
 })
 
@@ -279,4 +279,14 @@ test('every tab draws with things in it', async () => {
     assert.deepEqual(p.warnings, [], tabName)
     await p.unmount()
   }
+})
+
+test('a newer release is announced with the update command', async () => {
+  const { h } = host({ 'relay.state': { ...live, latest: '0.5.0' } })
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  assert.ok(p.find({ text: /Relay 0.5.0 is available/ }))
+  assert.ok(p.find({ text: /orca plugin update hariharanv04.team-relay/ }))
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
 })

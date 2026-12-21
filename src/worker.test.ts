@@ -37,7 +37,7 @@ const GOOD = 'g'.repeat(43)
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 /** A tiny team-relay: the ticket route and the panel API, with channels you can change. */
-function fakeNet(opts: { ticket?: () => number } = {}) {
+function fakeNet(opts: { ticket?: () => number; tags?: { name: string }[] } = {}) {
   FakeSocket.all = []
   const timers: { fn: () => void; ms: number }[] = []
   const server = {
@@ -50,6 +50,7 @@ function fakeNet(opts: { ticket?: () => number } = {}) {
     const method = init?.method || 'GET'
     const path = url.replace(/^https?:\/\/[^/]+/, '')
     server.calls.push(`${method} ${path}`)
+    if (url.startsWith('https://api.github.com/')) return new Response(JSON.stringify(opts.tags ?? []), { status: 200 })
     if (auth !== `Bearer ${GOOD}`) return new Response('{"error":"Unauthorized"}', { status: 401 })
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status })
     if (path === '/live/ticket') {
@@ -420,4 +421,22 @@ test('an agent that has gone is unlinked and says so', async () => {
   await assert.rejects(worker.request('relay.handTo', { name: 'leo-2-git-1', target: TARGET, link: false }), /no longer running/)
   assert.deepEqual((await worker.request('relay.links')).links, {})
   await worker.deactivate()
+})
+
+test('a newer tag on GitHub is reported, an older or equal one is not', async () => {
+  assert.equal(main.newer('0.10.0', '0.9.9'), true)
+  assert.equal(main.newer('0.4.2', '0.4.2'), false)
+  fakeNet({ tags: [{ name: 'v0.4.1' }, { name: 'v9.0.0' }, { name: 'junk' }] })
+  const host = mockHost()
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const s = await worker.request('relay.state')
+  assert.equal(s.version, main.VERSION)
+  assert.equal(s.latest, '9.0.0')
+  await worker.deactivate()
+  fakeNet({ tags: [{ name: `v${main.VERSION}` }] })
+  const w2 = await mountWorker(main, { host: mockHost() })
+  await flush()
+  assert.equal((await w2.request('relay.state')).latest, null)
+  await w2.deactivate()
 })

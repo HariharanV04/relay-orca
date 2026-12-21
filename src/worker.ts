@@ -8,6 +8,10 @@ import type { AgentLink, ChannelRow, OrcaAgent, RelayEvent, RelayState, Thread }
 const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
 const RECENT = 20
+/** Kept equal to orca-plugin.json's version (scripts/publish-orca.sh refuses a mismatch). */
+export const VERSION = '0.4.2'
+const RELEASES = 'https://api.github.com/repos/HariharanV04/relay-orca/tags?per_page=20'
+const UPDATE_CHECK_MS = 12 * 60 * 60_000
 const TOAST_GAP_MS = 60_000
 
 /** What the worker reaches outside Orca; tests replace it. */
@@ -40,6 +44,7 @@ type Live = {
   links: Record<string, AgentLink>
   /** Hand-offs waiting for their agent to go idle: terminalId -> channel -> target. */
   queue: Map<string, Map<string, AgentLink>>
+  updateTimer?: unknown
 }
 
 let live: Live | null = null
@@ -70,7 +75,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       unread: typeof unread === 'number' ? unread : 0,
       recent: Array.isArray(recent) ? (recent as unknown as RelayEvent[]) : [],
       server: DEFAULT_SERVER,
-      mutedUntil: typeof mutedUntil === 'number' && mutedUntil > Date.now() ? mutedUntil : 0
+      mutedUntil: typeof mutedUntil === 'number' && mutedUntil > Date.now() ? mutedUntil : 0,
+      version: VERSION,
+      latest: null
     }
   }
   const L = live
@@ -205,6 +212,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (c.key === 'signOut') void signOutIfAsked(orca, L)
   })
 
+  // Twice a day, look for a newer release, so people learn about updates without polling Orca.
+  void checkForUpdate(orca, L)
+  const updateTimer = net.setInterval(() => void checkForUpdate(orca, L), UPDATE_CHECK_MS)
+  L.updateTimer = updateTimer
+
   // Signing out lives in Settings (a switch), not on the panel, so it cannot be hit by accident.
   if (await signOutIfAsked(orca, L)) return
   // Not awaited: activate returns at once and the connection comes up in the background.
@@ -281,6 +293,7 @@ function refreshUnread(orca: OrcaWorkerApi, L: Live): Promise<void> {
 }
 
 export function deactivate(): void {
+  if (live?.updateTimer) net.clearInterval(live.updateTimer as never)
   if (live) stop(live)
   live = null
 }
@@ -452,7 +465,8 @@ async function change(orca: OrcaWorkerApi, L: Live, patch: Partial<RelayState>):
           : 'Relay · offline'
   const tone = s.connection === 'live' ? (s.unread ? 'accent' : 'neutral') : s.connection === 'connecting' ? 'neutral' : 'warning'
   const last = s.recent.slice(0, 3).map((r) => `${r.channel} #${r.id} from ${r.from}`).join('\n')
-  const tooltip = [s.account ? `team-relay as ${s.account}: ${s.connection}` : `team-relay: ${s.connection}`, s.detail, last]
+  const tooltip = [s.account ? `team-relay as ${s.account}: ${s.connection}` : `team-relay: ${s.connection}`, s.detail, last,
+    s.latest ? `Relay ${s.latest} is available (you have ${s.version}).` : '']
     .filter(Boolean)
     .join('\n')
   try {
@@ -578,5 +592,33 @@ async function promptFor(orca: OrcaWorkerApi, L: Live, name: string, mode: Agent
     'Without team-relay tools, show me the draft and I will send it from Relay. ' +
     'Relay in Orca hands you new messages, so do not start the team-relay wait listener.'
   )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Updates. Orca does not update plugins by itself: each person runs `orca plugin update`. So
+// Relay looks at the public repository's version tags twice a day and says when one is newer.
+// ---------------------------------------------------------------------------------------------
+
+export function newer(a: string, b: string): boolean {
+  const pa = a.split('.').map(Number)
+  const pb = b.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0)
+  }
+  return false
+}
+
+async function checkForUpdate(orca: OrcaWorkerApi, L: Live): Promise<void> {
+  try {
+    const r = await net.fetch(RELEASES, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'relay-orca' } })
+    if (!r.ok) return
+    const tags = (await r.json()) as { name: string }[]
+    const versions = tags.map((t) => t.name.replace(/^v/, '')).filter((v) => /^\d+\.\d+\.\d+$/.test(v))
+    const best = versions.reduce<string | null>((m, v) => (!m || newer(v, m) ? v : m), null)
+    const latest = best && newer(best, VERSION) ? best : null
+    if (latest !== L.state.latest) await change(orca, L, { latest })
+  } catch (e) {
+    orca.log(`update check: ${(e as Error).message}`)
+  }
 }
 

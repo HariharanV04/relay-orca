@@ -326,15 +326,22 @@ export default function Panel() {
         <Heading>Relay</Heading>
         <Row gap="xs">
           <Badge tone={TONE[s.connection]}>{s.connection === 'live' ? (s.account ?? 'live') : s.connection}</Badge>
-          <IconButton
-            icon={muted ? 'play' : 'pause'}
-            label={muted ? 'Turn notifications back on' : 'Mute notifications for 1 hour'}
+          <Button
+            icon="bell"
             size="sm"
-            variant="ghost"
+            variant={muted ? 'outline' : 'ghost'}
+            tooltip={muted ? 'Turn desktop notifications back on' : 'No desktop notifications for 1 hour; unread still counts'}
             onPress={() => run(async () => set(state, await plugin.request('relay.mute', { minutes: muted ? 0 : 60 })))}
-          />
+          >
+            {muted ? 'Unmute' : 'Mute 1 h'}
+          </Button>
         </Row>
       </Row>
+      {s.latest ? (
+        <Callout tone="info" title={`Relay ${s.latest} is available`}>
+          <Text size="sm">{`You have ${s.version}. To update, run: orca plugin update hariharanv04.team-relay`}</Text>
+        </Callout>
+      ) : null}
       {muted ? (
         <Text muted size="xs">Notifications muted, back on <RelativeTime at={s.mutedUntil} format="short" muted />. Unread still counts.</Text>
       ) : null}
