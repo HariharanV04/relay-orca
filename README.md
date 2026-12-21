@@ -1,14 +1,44 @@
-# Relay
+# Relay (Orca plugin) — O0 spike
 
-A right-sidebar panel (`src/panel.tsx`) and the plugin's own worker (`src/worker.ts`). The panel asks with `plugin.request`, the worker answers with `orca.panels.handle`, keeps the total in `orca.storage` and tells every open panel with `orca.panels.post`; `src/protocol.ts` types both sides. Orca transpiles both files when they load, so there is no build step: save and the panel or worker reloads (a worker reload drops its in-memory state, so keep what must last in storage). `orca plugin test .` runs `src/panel.test.tsx` and `src/worker.test.ts` in Node with `orca/testing`, and `orca plugin check .` renders the panel with the worker in each `src/panel.check.ts` scenario; `npx tsc -p .` type-checks against the typings `orca plugin types .` writes to `.orca/types/`. With the folder loaded, `orca plugin dev request . counter.add --data '{"by":1}'` calls the worker as the panel does.
+team-relay inside Orca. The worker (`src/worker.ts`) holds one live connection to your
+account's Hub; every teammate message becomes `Relay 1` on the status bar and a desktop
+notification. The panel (`src/panel.tsx`, right sidebar) signs you in and lists what arrived.
+Design and later phases: [../design-orca.md](../design-orca.md).
+
+## Load it into Orca (development folder)
+
+```powershell
+orca plugin dev load C:\Users\hariharan\Desktop\Something\jarvis\team-relay\orca-plugin
+# Orca prints a fingerprint and the access it asks for; approve it:
+orca plugin dev load C:\Users\hariharan\Desktop\Something\jarvis\team-relay\orca-plugin --approve <fingerprint>
+```
+
+Then open the right sidebar, pick **Relay**, and paste a team-relay token. Orca keeps it in its
+encrypted secrets. Remove it with **Sign out**, and the plugin with `orca plugin dev unload <dir>`.
+
+Access it asks for: its own storage, secrets and settings, and desktop notifications.
+
+## Try it without touching the live relay
+
+Point it at the local worker and the throwaway P0 members:
+
+```powershell
+cd ..                                   # team-relay
+node scripts/p0-local.mjs setup
+npm run dev                             # second terminal
+node scripts/p0-local.mjs channel
+node -e "console.log(require('./.p0/state.json').me)"   # the token to paste
+```
+
+In Orca: Settings → Plugins → Relay → **team-relay server** = `http://127.0.0.1:8787`, sign in
+with that token, then `node scripts/p0-local.mjs send "hello"`. Set the server back afterwards.
 
 ## Develop
 
 ```sh
 orca plugin validate .
-orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
+orca plugin test .          # src/worker.test.ts over Orca's mock host, network faked
+orca plugin check .         # renders the panel scenarios in src/panel.check.ts
+orca plugin dev watch .     # load, stream logs, reload on save
+orca plugin logs team-relay
 ```
-
-Orca names the publisher after where the plugin is installed from: the GitHub or GitLab owner of
-its repository, or `local` for a folder. See
-https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md.
