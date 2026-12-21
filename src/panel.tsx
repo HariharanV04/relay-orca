@@ -44,6 +44,7 @@ const closed = atom<ChannelRow[] | null>(null)
 const showClosed = atom(false)
 const showOpen = atom('relay.showOpen', true, { persist: 'plugin' })
 const tab = atom('relay.tab', 'inbox', { persist: 'plugin' })
+const showTeam = atom('relay.showTeam', true, { persist: 'plugin' })
 
 // New channel by hand.
 type Compose = { to: string[]; topic: string; text: string; scope: string; otherScope: string; open: boolean }
@@ -335,7 +336,7 @@ export default function Panel() {
         </Row>
       </Row>
       {muted ? (
-        <Text muted size="xs">Notifications muted for <RelativeTime at={s.mutedUntil} format="short" muted /> more; unread still counts.</Text>
+        <Text muted size="xs">Notifications muted, back on <RelativeTime at={s.mutedUntil} format="short" muted />. Unread still counts.</Text>
       ) : null}
       {s.connection !== 'live' && s.detail ? <Text muted size="xs">{s.detail}</Text> : null}
       {body}
@@ -766,17 +767,28 @@ function PeopleView() {
           ))}
         </List>
       ) : null}
-      <List label={`Agents online (${theirs.length})`}>
-        {theirs.length ? theirs.map((w) => (
-          <ListItem key={w.address} icon="bot" title={w.address} description={describe(w)} onPress={() => startCompose([w.address])} />
-        )) : <Text muted size="sm">No teammate has a window open right now. Messages wait for them.</Text>}
-      </List>
-      <List label="Teammates">
-        {p.accounts.filter((a) => !a.me).map((a) => (
-          <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={a.live ? 'online' : 'offline'} onPress={() => startCompose([a.name])} />
-        ))}
-      </List>
+      {theirs.length ? (
+        <List label={`Agents online (${theirs.length})`}>
+          {theirs.map((w) => (
+            <ListItem key={w.address} icon="bot" title={w.address} description={describe(w)} onPress={() => startCompose([w.address])} />
+          ))}
+        </List>
+      ) : (
+        <Text muted size="sm">No teammate has an agent window open right now. Messages wait for them.</Text>
+      )}
       <OrcaAgents />
+      <Collapsible
+        title={`Teammates (${p.accounts.filter((a) => !a.me).length})`}
+        description={`${p.accounts.filter((a) => !a.me && a.live).length} online`}
+        open={read(showTeam)}
+        onChange={(v) => set(showTeam, v)}
+      >
+        <List label="Teammates">
+          {[...p.accounts.filter((a) => !a.me)].sort((a, b) => Number(b.live) - Number(a.live)).map((a) => (
+            <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={a.live ? 'online' : 'offline'} onPress={() => startCompose([a.name])} />
+          ))}
+        </List>
+      </Collapsible>
       {mine.length ? (
         <List label={`Your windows on the relay (${mine.length})`}>
           {mine.map((w) => <ListItem key={w.address} icon="terminal" title={w.address} description={describe(w)} />)}
@@ -864,15 +876,18 @@ function OrcaAgents() {
     return null
   }
   const linkedTo = (terminalId: string) => Object.entries(read(links)).filter(([, l]) => l.terminalId === terminalId).map(([n]) => n)
+  if (!list.length) {
+    return <Text muted size="sm">No coding agent is running in Orca. Once one is, hand it a channel from the thread.</Text>
+  }
   return (
     <List label={`Your coding agents in Orca (${list.length})`}>
-      {list.length ? list.map((a) => {
+      {list.map((a) => {
         const chans = linkedTo(a.terminalId)
         return (
           <ListItem key={a.terminalId} icon="bot" title={a.title}
             description={`${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`} />
         )
-      }) : <Text muted size="sm">None running. Open a thread and use "Hand to an agent" once one is.</Text>}
+      })}
     </List>
   )
 }

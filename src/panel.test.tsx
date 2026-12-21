@@ -251,3 +251,32 @@ test('a thread can be handed to a coding agent', async () => {
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })
+
+// Orca refuses a whole layout for one bad node, so every tab is drawn empty and full and
+// nothing may be refused (Orca draws all tabs at once, not only the selected one).
+for (const tabName of ['inbox', 'board', 'people']) {
+  test(`the ${tabName} tab draws with nothing in it`, async () => {
+    const { h } = host({
+      'relay.channels': { channels: [] },
+      'relay.people': { me: 'hari', windows: [], accounts: [{ name: 'hari', live: true, me: true }], rooms: [], scopes: [] },
+      'relay.notes': { notes: [] },
+      'relay.agents': { agents: [] }
+    })
+    const p = await mount(panel, { host: h, persisted: { plugin: { 'relay.tab': tabName } } })
+    await p.settled()
+    assert.deepEqual(p.errors, [])
+    assert.deepEqual(p.warnings, [])
+    await p.unmount()
+  })
+}
+
+test('every tab draws with things in it', async () => {
+  const { h } = host()
+  for (const tabName of ['inbox', 'board', 'people']) {
+    const p = await mount(panel, { host: h, persisted: { plugin: { 'relay.tab': tabName } } })
+    await p.settled()
+    assert.deepEqual(p.errors, [], tabName)
+    assert.deepEqual(p.warnings, [], tabName)
+    await p.unmount()
+  }
+})
