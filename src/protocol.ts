@@ -25,6 +25,8 @@ export type RelayState = {
   /** This plugin's version, and a newer released one when there is one. */
   version: string
   latest: string | null
+  /** The agent that gets everything new for you (not room chatter), or null. */
+  listener: AgentLink | null
 }
 
 export type People = {
@@ -147,6 +149,8 @@ declare module 'orca' {
     }
     'relay.unlink': { input: { name: string }; output: { links: Record<string, AgentLink> } }
     'relay.links': { output: { links: Record<string, AgentLink>; queued: string[] } }
+    /** Make one agent your listener (null stops). */
+    'relay.listen': { input: { target: AgentLink | null }; output: RelayState }
     /** The thread the person is looking at, so it is not also announced by a toast. */
     'relay.viewing': { input: { name: string | null }; output: { ok: boolean } }
   }

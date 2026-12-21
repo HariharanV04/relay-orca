@@ -401,6 +401,9 @@ test('a linked channel hands each new message to its agent', async () => {
   server.channels = [{ name: 'leo-2-git-1', unread: 1 }]
   ws.message({ type: 'message', channel: 'leo-2-git-1', id: 11, from: 'leo-2', turn: 3, at: 5 })
   await flush()
+  assert.equal(host.callsOf('terminal.sendText').length, 1, 'waits while the agent works on the first')
+  await worker.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state: 'done', receivedAt: 6 })
+  await flush()
   assert.equal(host.callsOf('terminal.sendText').length, 2)
   ws.message({ type: 'message', channel: 'leo-2-git-1', id: 12, from: 'hari-1', turn: 4, at: 6 })
   await flush()
@@ -439,4 +442,61 @@ test('a newer tag on GitHub is reported, an older or equal one is not', async ()
   await flush()
   assert.equal((await w2.request('relay.state')).latest, null)
   await w2.deactivate()
+})
+
+test('a listener agent gets new channels and two-person messages, not room chatter, and they do not pile up', async () => {
+  const { server, timers } = fakeNet()
+  const host = agentHost({ s: 'done' })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const ws = FakeSocket.all[0]
+  ws.fire('open')
+  ws.message({ type: 'hello', account: 'hari', kind: 'orca', at: 1 })
+  const st = await worker.request('relay.listen', { target: TARGET })
+  assert.equal(st.listener?.terminalId, 't1')
+  assert.ok(host.data().storage.listener, 'kept across restarts')
+  const sends = () => host.callsOf('terminal.sendText') as { text: string }[]
+
+  server.channels = [{ name: 'leo-2-git-1', unread: 1 }, { name: 'cara-1-ops-1', unread: 1, room: true }]
+  ws.message({ type: 'opened', channel: 'leo-2-git-1', id: 11, from: 'leo-2', turn: 1, at: 1 })
+  await flush()
+  assert.equal(sends().length, 1, 'a new channel goes to the listener')
+
+  ws.message({ type: 'message', channel: 'leo-2-git-1', id: 12, from: 'leo-2', turn: 2, at: 2 })
+  await flush()
+  assert.equal(sends().length, 1, 'right after a send, more waits instead of a second prompt')
+  assert.deepEqual((await worker.request('relay.links')).queued, ['leo-2-git-1'])
+
+  ws.message({ type: 'message', channel: 'cara-1-ops-1', id: 13, from: 'cara-1', turn: 5, at: 3 })
+  await flush()
+  assert.deepEqual((await worker.request('relay.links')).queued, ['leo-2-git-1'], 'room chatter is not handed')
+
+  await worker.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state: 'done', receivedAt: 9 })
+  await flush()
+  assert.equal(sends().length, 2, 'goes once the agent finishes its turn')
+  assert.ok(timers.some((t) => t.ms === 15_000), 'and a check is scheduled in case no status event comes')
+
+  const off = await worker.request('relay.listen', { target: null })
+  assert.equal(off.listener, null)
+  await worker.deactivate()
+})
+
+test('a listener that has closed is dropped, with a notification', async () => {
+  fakeNet()
+  const st = { s: 'done' }
+  const host = agentHost(st)
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const ws = FakeSocket.all[0]
+  ws.fire('open')
+  ws.message({ type: 'hello', account: 'hari', kind: 'orca', at: 1 })
+  await worker.request('relay.listen', { target: TARGET })
+  st.s = 'gone'
+  ws.message({ type: 'opened', channel: 'leo-2-git-9', id: 30, from: 'leo-2', turn: 1, at: 1 })
+  await flush()
+  await flush()
+  const s2 = await worker.request('relay.state')
+  assert.equal(s2.listener, null)
+  assert.ok((host.callsOf('notifications.show') as { body: string }[]).some((n) => /stopped listening/.test(n.body)))
+  await worker.deactivate()
 })

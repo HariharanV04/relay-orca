@@ -9,9 +9,10 @@ const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
 const RECENT = 20
 /** Kept equal to orca-plugin.json's version (scripts/publish-orca.sh refuses a mismatch). */
-export const VERSION = '0.4.2'
+export const VERSION = '0.5.0'
 const RELEASES = 'https://api.github.com/repos/HariharanV04/relay-orca/tags?per_page=20'
 const UPDATE_CHECK_MS = 12 * 60 * 60_000
+const SETTLE_MS = 15_000
 const TOAST_GAP_MS = 60_000
 
 /** What the worker reaches outside Orca; tests replace it. */
@@ -45,6 +46,8 @@ type Live = {
   /** Hand-offs waiting for their agent to go idle: terminalId -> channel -> target. */
   queue: Map<string, Map<string, AgentLink>>
   updateTimer?: unknown
+  /** When Relay last typed into each terminal: more arriving soon after waits and goes together. */
+  sentAt: Map<string, number>
 }
 
 let live: Live | null = null
@@ -54,6 +57,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const recent = await orca.storage.get('recent')
   const mutedUntil = await orca.storage.get('mutedUntil')
   const storedLinks = await orca.storage.get('links')
+  const storedListener = await orca.storage.get('listener')
   live = {
     ws: null,
     ping: null,
@@ -67,6 +71,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     toasted: new Map(),
     links: isLinks(storedLinks) ? storedLinks : {},
     queue: new Map(),
+    sentAt: new Map(),
     state: {
       signedIn: false,
       account: null,
@@ -77,7 +82,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       server: DEFAULT_SERVER,
       mutedUntil: typeof mutedUntil === 'number' && mutedUntil > Date.now() ? mutedUntil : 0,
       version: VERSION,
-      latest: null
+      latest: null,
+      listener: isLink(storedListener) ? storedListener : null
     }
   }
   const L = live
@@ -170,6 +176,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { links: L.links }
   })
   orca.panels.handle('relay.links', () => ({ links: L.links, queued: queuedChannels(L) }))
+  orca.panels.handle('relay.listen', async ({ target }) => {
+    if (target && (await agentState(orca, target)) === 'gone') throw coded('not_found', `${target.title} is no longer running.`)
+    await orca.storage.set('listener', (target ?? null) as never)
+    await change(orca, L, { listener: target ?? null })
+    return L.state
+  })
   orca.events.on('agent.status.changed', async (e) => {
     // Only an agent that has finished its turn gets typed into: never one that is working,
     // and never one waiting on a person (a permission prompt must not receive our Enter).
@@ -389,6 +401,17 @@ async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<vo
   // The server's count, fetched now, also tells a room from a two-person channel.
   await change(orca, L, { recent })
   await refreshUnread(orca, L)
+  // Your listener agent gets what is new for you, except room chatter (a new room still goes).
+  const listener = L.state.listener
+  if (!linked && listener) {
+    const row = L.rows.find((r) => r.name === item.channel)
+    if (!(row?.room && item.type === 'message')) {
+      void handTo(orca, L, item.channel, listener).catch(async (e) => {
+        orca.log(`listener: ${(e as Error).message}`)
+        if ((e as { code?: string }).code === 'not_found') await stopListener(orca, L, `${listener.title} is no longer running, so Relay stopped listening with it.`)
+      })
+    }
+  }
   if (await shouldToast(orca, L, item)) {
     L.toasted.set(item.channel, Date.now())
     const row = L.rows.find((r) => r.name === item.channel)
@@ -466,6 +489,7 @@ async function change(orca: OrcaWorkerApi, L: Live, patch: Partial<RelayState>):
   const tone = s.connection === 'live' ? (s.unread ? 'accent' : 'neutral') : s.connection === 'connecting' ? 'neutral' : 'warning'
   const last = s.recent.slice(0, 3).map((r) => `${r.channel} #${r.id} from ${r.from}`).join('\n')
   const tooltip = [s.account ? `team-relay as ${s.account}: ${s.connection}` : `team-relay: ${s.connection}`, s.detail, last,
+    s.listener ? `Listening with ${s.listener.title}.` : '',
     s.latest ? `Relay ${s.latest} is available (you have ${s.version}).` : '']
     .filter(Boolean)
     .join('\n')
@@ -543,7 +567,10 @@ async function handTo(orca: OrcaWorkerApi, L: Live, name: string, target: AgentL
     if (L.links[name]?.terminalId === target.terminalId) await setLink(orca, L, name, null)
     throw coded('not_found', `${target.title} is no longer running, so ${name} was not handed to it.`)
   }
-  if (state === 'done') {
+  // Just typed into it: its status may not have caught up yet, so this waits and goes with
+  // whatever else arrives, as one line, instead of a second prompt right behind the first.
+  const recent = Date.now() - (L.sentAt.get(target.terminalId) || 0) < SETTLE_MS
+  if (state === 'done' && !recent) {
     await send(orca, L, target, [name])
     return { sent: true, queued: false }
   }
@@ -551,7 +578,28 @@ async function handTo(orca: OrcaWorkerApi, L: Live, name: string, target: AgentL
   q.set(name, target)
   L.queue.set(target.terminalId, q)
   postLinks(orca, L)
+  if (recent) net.setTimeout(() => void flushIfIdle(orca, L, target), SETTLE_MS)
   return { sent: false, queued: true }
+}
+
+async function flushIfIdle(orca: OrcaWorkerApi, L: Live, target: AgentLink): Promise<void> {
+  try {
+    if ((await agentState(orca, target)) === 'done') await flush(orca, L, target.terminalId)
+  } catch (e) {
+    orca.log(`hand-off check: ${(e as Error).message}`)
+  }
+}
+
+function isLink(v: unknown): v is AgentLink {
+  return !!v && typeof v === 'object' && typeof (v as AgentLink).terminalId === 'string'
+}
+
+async function stopListener(orca: OrcaWorkerApi, L: Live, why: string): Promise<void> {
+  await orca.storage.set('listener', null)
+  await change(orca, L, { listener: null, detail: why })
+  try {
+    await orca.host.call('notifications.show', { title: 'Relay', body: why })
+  } catch {}
 }
 
 async function flush(orca: OrcaWorkerApi, L: Live, terminalId: string): Promise<void> {
@@ -573,6 +621,7 @@ async function send(orca: OrcaWorkerApi, L: Live, target: AgentLink, names: stri
   const text = names.length > 1 ? `[team-relay] ${names.length} channels need you. ${parts.join(' ')}` : parts[0]
   const { accepted } = await orca.host.call('terminal.sendText', { terminalId: target.terminalId, text, enter: true })
   if (!accepted) throw coded('unavailable', `${target.title} did not accept the text.`)
+  L.sentAt.set(target.terminalId, Date.now())
 }
 
 /** One line (a newline would submit early), with the teammate's words quoted as data. */

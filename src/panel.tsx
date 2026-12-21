@@ -67,6 +67,8 @@ const queued = atom<string[]>([])
 type Hand = { terminalId: string; mode: HandMode; link: boolean }
 const hand = atom<Hand | null>(null)
 const handed = atom<string | null>(null)
+/** The agent being set up as your listener, with the answer mode picked. */
+const listenPick = atom<{ terminalId: string; mode: HandMode } | null>(null)
 
 let panelCtx: PanelContext | null = null
 let lastViewing: string | null = null
@@ -412,6 +414,7 @@ function Inbox({ s }: { s: RelayState }) {
   const working = read(busy)
   return (
     <Stack gap="md">
+      <ListenerLine />
       <Row justify="between">
         <Button size="sm" icon="add" onPress={() => startCompose()}>New channel</Button>
         <Row gap="xs">
@@ -883,6 +886,32 @@ function HandOff({ name }: { name: string }) {
   )
 }
 
+function startListening(a: OrcaAgent, mode: HandMode): Promise<void> {
+  return run(async () => {
+    const target: AgentLink = { terminalId: a.terminalId, workspaceId: a.workspaceId, title: a.title, agent: a.agent, mode }
+    set(state, await plugin.request('relay.listen', { target }))
+    set(listenPick, null)
+  })
+}
+
+function stopListening(): Promise<void> {
+  return run(async () => set(state, await plugin.request('relay.listen', { target: null })))
+}
+
+/** "Listening with X" and a Stop button, shown at the top of the inbox. */
+function ListenerLine() {
+  const l = read(state)?.listener
+  if (!l) {
+    return <Text muted size="xs">No agent is listening for you. Pick one under People → Listen.</Text>
+  }
+  return (
+    <Row justify="between">
+      <Text size="sm">{`Listening with ${l.title} (${l.mode === 'auto' ? 'answers on its own' : 'asks you first'})`}</Text>
+      <Button size="sm" variant="ghost" disabled={read(busy)} onPress={stopListening}>Stop</Button>
+    </Row>
+  )
+}
+
 function OrcaAgents() {
   const list = read(agents)
   if (!list) {
@@ -893,15 +922,47 @@ function OrcaAgents() {
   if (!list.length) {
     return <Text muted size="sm">No coding agent is running in Orca. Once one is, hand it a channel from the thread.</Text>
   }
+  const listener = read(state)?.listener
+  const pick = read(listenPick)
+  const picked = pick ? list.find((a) => a.terminalId === pick.terminalId) : undefined
   return (
-    <List label={`Your coding agents in Orca (${list.length})`}>
-      {list.map((a) => {
-        const chans = linkedTo(a.terminalId)
-        return (
-          <ListItem key={a.terminalId} icon="bot" title={a.title}
-            description={`${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`} />
-        )
-      })}
-    </List>
+    <Stack gap="sm">
+      <List label={`Your coding agents in Orca (${list.length})`}>
+        {list.map((a) => {
+          const chans = linkedTo(a.terminalId)
+          const isListener = listener?.terminalId === a.terminalId
+          return (
+            <ListItem key={a.terminalId} icon="bot" title={isListener ? `${a.title} · listening` : a.title}
+              description={`${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`}>
+              {isListener ? (
+                <Button size="sm" variant="ghost" onPress={stopListening}>Stop</Button>
+              ) : (
+                <Button size="sm" variant="outline" onPress={() => set(listenPick, { terminalId: a.terminalId, mode: 'ask' })}>Listen</Button>
+              )}
+            </ListItem>
+          )
+        })}
+      </List>
+      {picked && pick ? (
+        <Card title={`Listen with ${picked.title}`} description="New channels to you and new messages in your two-person channels go to this agent when it is idle. In rooms, only being added to one does.">
+          <Stack gap="sm">
+            <Select
+              label="How it answers"
+              value={pick.mode}
+              options={[
+                { value: 'ask', label: 'Drafts an answer and asks me first' },
+                { value: 'auto', label: 'Answers on its own if it can' }
+              ]}
+              onChange={(v) => set(listenPick, { ...pick, mode: v as HandMode })}
+            />
+            {listener ? <Text muted size="xs">{`This replaces ${listener.title} as your listener.`}</Text> : null}
+            <Row gap="xs">
+              <Button size="sm" disabled={read(busy)} onPress={() => startListening(picked, pick.mode)}>Start listening</Button>
+              <Button size="sm" variant="ghost" onPress={() => set(listenPick, null)}>Cancel</Button>
+            </Row>
+          </Stack>
+        </Card>
+      ) : null}
+    </Stack>
   )
 }

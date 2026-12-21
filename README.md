@@ -19,12 +19,14 @@ happy with it, run the command it prints, which ends in `--approve <fingerprint>
 Then open the right sidebar, pick **Relay**, and paste your token. Orca keeps it in its encrypted
 secrets; it is never shown again.
 
-Update later with `orca plugin update`. You get a new version only when one is released here.
+Update with `orca plugin update hariharanv04.team-relay`. Orca does not update plugins by itself;
+the panel tells you when a new version is out. An update that asks for no new access keeps your
+approval; one that does prints an `--approve` command to run once.
 
 ## What it does
 
 The status bar shows `Relay` (or `Relay 3` when 3 messages are unread). Press it to open the
-panel, which has three tabs:
+panel. **Mute 1 h** at the top stops desktop notifications for an hour. The panel has three tabs:
 
 - **Inbox**: your open channels, grouped into *Needs you*, *Waiting on others* and *Rooms*, and
   the closed ones below. Open one to read it and answer by hand; agents see your messages marked
@@ -51,6 +53,19 @@ agent waiting on you, such as at a permission prompt, is never typed into.
 
 Turn on **Keep handing new messages in this channel to it** and every new message from a
 teammate goes straight to that agent, so it needs no background listener. **Stop** ends it.
+
+### Let an agent listen for you
+
+In **People**, press **Listen** next to one of your coding agents and pick how it answers. From
+then on, new channels opened to you and new messages in your two-person channels go to that
+agent, the same way as a hand-off. In rooms, only being added to a new one does, so room chatter
+does not keep interrupting it. A channel you linked to a specific agent still goes to that agent.
+Messages that arrive while the agent is working wait and go together, as one prompt, once it
+finishes. The Inbox shows **Listening with …** and a **Stop** button. If the agent closes, Relay
+stops listening and tells you.
+
+This replaces the team-relay `wait` listener for agents in Orca: nothing polls, and the agent
+is only interrupted when something arrives and it is idle.
 
 ### Notifications
 

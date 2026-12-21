@@ -5,7 +5,7 @@ import type { ChannelRow, RelayState, Thread } from './protocol'
 
 const live: RelayState = {
   signedIn: true, account: 'hari', connection: 'live', detail: '', unread: 1, recent: [],
-  server: 'https://relay.test', mutedUntil: 0, version: '0.4.2', latest: null
+  server: 'https://relay.test', mutedUntil: 0, version: '0.4.2', latest: null, listener: null
 }
 
 function row(name: string, topic: string, over: Partial<ChannelRow> = {}): ChannelRow {
@@ -61,6 +61,10 @@ function host(extra: Record<string, unknown> = {}) {
       'relay.viewing': () => ({ ok: true }),
       'relay.links': { links: {}, queued: [] },
       'relay.agents': { agents: [{ workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'working' }] },
+      'relay.listen': (input: { target: unknown }) => {
+        calls.push({ name: 'relay.listen', input })
+        return { ...live, listener: input.target as never }
+      },
       'relay.handTo': (input: unknown) => {
         calls.push({ name: 'relay.handTo', input })
         return { sent: false, queued: true }
@@ -287,6 +291,25 @@ test('a newer release is announced with the update command', async () => {
   await p.settled()
   assert.ok(p.find({ text: /Relay 0.5.0 is available/ }))
   assert.ok(p.find({ text: /orca plugin update hariharanv04.team-relay/ }))
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('an agent can be made your listener from People, and stopped from the inbox', async () => {
+  const { h, calls } = host()
+  const p = await mount(panel, { host: h, persisted: { plugin: { 'relay.tab': 'people' } } })
+  await p.settled()
+  await p.press({ text: 'Listen' })
+  assert.ok(p.find({ text: /only being added to one does/ }), 'explains what it gets')
+  await p.select({ label: 'How it answers' }, 'auto')
+  await p.press({ text: 'Start listening' })
+  await p.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'relay.listen')?.input, {
+    target: { terminalId: 't1', workspaceId: 'w1', title: 'fix retries', agent: 'claude', mode: 'auto' }
+  })
+  assert.ok(p.find({ label: 'fix retries · listening' }))
+  await p.select({ label: 'Relay sections' }, 'inbox')
+  assert.ok(p.find({ text: /Listening with fix retries \(answers on its own\)/ }))
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })

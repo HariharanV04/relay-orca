@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-relay",
   "name": "Relay",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "team-relay inside Orca: your team's channels in the sidebar, told the moment someone writes, read and answer by hand.",
   "engines": {
     "orca": ">=1.4.300"
