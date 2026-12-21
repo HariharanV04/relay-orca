@@ -589,7 +589,7 @@ function NewChannel() {
             <Checkbox
               key={a.name}
               label={a.name}
-              description={a.live ? 'online now' : 'offline: it waits for their next window'}
+              description={a.live ? presenceOf(a) : 'offline: it waits for them'}
               checked={c.to.includes(a.name)}
               onChange={(v) => edit({ to: v ? [...c.to, a.name] : c.to.filter((x) => x !== a.name) })}
             />
@@ -738,6 +738,13 @@ function NoteEditor() {
   )
 }
 
+function presenceOf(a: People['accounts'][number]): string {
+  if (a.inRelay && a.agent) return 'online · Relay and an agent window'
+  if (a.inRelay) return 'online in Relay'
+  if (a.agent || a.live) return 'online · agent window'
+  return 'offline'
+}
+
 function PeopleView() {
   const p = read(people)
   const working = read(busy)
@@ -785,7 +792,7 @@ function PeopleView() {
       >
         <List label="Teammates">
           {[...p.accounts.filter((a) => !a.me)].sort((a, b) => Number(b.live) - Number(a.live)).map((a) => (
-            <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={a.live ? 'online' : 'offline'} onPress={() => startCompose([a.name])} />
+            <ListItem key={a.name} icon={a.live ? 'agent' : 'file'} title={a.name} description={presenceOf(a)} onPress={() => startCompose([a.name])} />
           ))}
         </List>
       </Collapsible>

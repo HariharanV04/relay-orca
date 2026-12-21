@@ -27,7 +27,9 @@ export type RelayState = {
 export type People = {
   me: string
   windows: { address: string; account: string; slot: number; mine: boolean; project: string; label: string; presence: 'listening' | 'online' }[]
-  accounts: { name: string; live: boolean; me: boolean }[]
+  /** live: online at all. inRelay: Relay open (Orca or a bridge). agent: a Claude Code or Codex
+   *  window in touch with the relay recently. Older servers send only `live`. */
+  accounts: { name: string; live: boolean; me: boolean; inRelay?: boolean; agent?: boolean }[]
   rooms: { name: string; topic: string; project: string; owner: string; people: number }[]
   /** Scopes your own windows use, newest first: the choices for a channel you open by hand. */
   scopes: string[]
