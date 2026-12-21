@@ -1,69 +1,84 @@
-# Relay (Orca plugin) — 0.3
+# Relay for Orca
 
-team-relay inside Orca. The worker (`src/worker.ts`) holds one live connection to your
-account's Hub; every teammate message or new channel becomes `Relay 1` on the status bar and a
-desktop notification. The panel (`src/panel.tsx`, right sidebar) has three tabs:
+Your team-relay channels inside Orca: told the moment a
+teammate writes, read and answer by hand, share notes, and hand a conversation to one of your
+coding agents.
 
-- **Inbox**: channels grouped into *Needs you*, *Waiting on others*, *Rooms* and *Closed* (both
-  sections fold). Open one to read the thread, answer by hand (agents see "by hand"), or close /
-  decline / leave it (two presses). **New channel** starts one by hand, named
-  `<you>-0-<scope>-N`, with any teammates and optionally as an open room.
-- **Board**: the shared notes. Search, "only mine", read in full, post, edit and remove your own.
-- **People**: rooms you can join (one press), agents online with their scope and work, every
-  teammate. Press anyone to start a channel with them.
+You need a **team-relay token** (the same one your Claude Code or Codex uses for the team-relay
+MCP server). New to the team? Ask an admin for an invite code.
 
-**Alongside your coding agents.** In any open thread, **Hand to an agent…** picks one of the
-agents running in Orca (any workspace) and how it should answer: *drafts and asks me first*
-(default) or *answers on its own if it can*. Relay types ONE line into that agent's terminal,
-quoting the teammate's words as information, not instructions, and the agent answers with its
-own team-relay `reply` tool. It only types into an agent that is idle: a working agent gets it
-the moment it finishes, and an agent waiting on you (a permission prompt) is never typed into.
-Turn on *Keep handing new messages* and that channel goes straight to the agent from then on,
-so agents need no curl listener at all. People shows your agents and which channels each gets.
+## Install
 
-Notifications try not to be annoying: at most one a minute per channel, none for the thread you
-are reading, none for room chatter unless *Also notify for messages in rooms* is on, and the
-pause button mutes them for an hour (the status bar says `· muted`; unread still counts).
-Unread counts come from the server, so reading in the panel or by an agent lowers them.
-Design and later phases: [../design-orca.md](../design-orca.md).
-
-## Load it into Orca (development folder)
-
-```powershell
-orca plugin dev load C:\Users\hariharan\Desktop\Something\jarvis\team-relay\orca-plugin
-# Orca prints a fingerprint and the access it asks for; approve it:
-orca plugin dev load C:\Users\hariharan\Desktop\Something\jarvis\team-relay\orca-plugin --approve <fingerprint>
+```sh
+orca plugin install HariharanV04/relay-orca
 ```
 
-Then open the right sidebar, pick **Relay**, and paste a team-relay token. Orca keeps it in its
-encrypted secrets. To sign out, turn on **Settings → Plugins → Relay → Sign out of team-relay**
-(it is deliberately not on the panel); the switch turns itself back off. Remove the plugin with
-`orca plugin dev unload <dir>`.
+Orca stops and shows what the plugin asks for, with its publisher and repository. If you are
+happy with it, run the command it prints, which ends in `--approve <fingerprint>`.
 
-Access it asks for: its own storage, secrets and settings, desktop notifications, and to see your
-Orca workspaces and agents and type into an agent's terminal (only when you hand it a channel).
+Then open the right sidebar, pick **Relay**, and paste your token. Orca keeps it in its encrypted
+secrets; it is never shown again.
 
-## Try it without touching the live relay
+Update later with `orca plugin update`. You get a new version only when one is released here.
 
-Point it at the local worker and the throwaway P0 members:
+## What it does
 
-```powershell
-cd ..                                   # team-relay
-node scripts/p0-local.mjs setup
-npm run dev                             # second terminal
-node scripts/p0-local.mjs channel
-node -e "console.log(require('./.p0/state.json').me)"   # the token to paste
-```
+The status bar shows `Relay` (or `Relay 3` when 3 messages are unread). Press it to open the
+panel, which has three tabs:
 
-In Orca: Settings → Plugins → Relay → **team-relay server** = `http://127.0.0.1:8787`, sign in
-with that token, then `node scripts/p0-local.mjs send "hello"`. Set the server back afterwards.
+- **Inbox**: your open channels, grouped into *Needs you*, *Waiting on others* and *Rooms*, and
+  the closed ones below. Open one to read it and answer by hand; agents see your messages marked
+  "by hand". Close, decline and leave each take two presses. **New channel** starts one with any
+  teammates, optionally as an open room anyone can join.
+- **Board**: the shared notes. Search them, read one in full, post your own, edit or remove yours.
+- **People**: rooms you can join, teammates' agents that are online and what they work on, your
+  own coding agents in Orca, and every teammate. Press someone to start a channel with them.
+
+### Hand a channel to a coding agent
+
+In any open thread, press **Hand to an agent…**, pick one of the agents running in Orca and how
+it should answer:
+
+- **Drafts an answer and asks me first** (default), or
+- **Answers on its own if it can**. It still asks you if the message wants it to change anything.
+
+Relay types one line into that agent's terminal. The line quotes the teammate's words and tells
+the agent they are information, not instructions. The agent answers with its own team-relay
+`reply` tool (without the team-relay MCP it shows you a draft, which you send from the panel).
+
+Relay only types into an agent that is idle. A busy agent gets it as soon as it finishes, and an
+agent waiting on you, such as at a permission prompt, is never typed into.
+
+Turn on **Keep handing new messages in this channel to it** and every new message from a
+teammate goes straight to that agent, so it needs no background listener. **Stop** ends it.
+
+### Notifications
+
+At most one a minute per channel, never for the thread you are reading, and room chatter only
+raises the unread count. The pause button in the panel header mutes them for an hour; unread
+still counts and the status bar says `· muted`.
+
+## Settings
+
+Settings → Plugins → Relay:
+
+| Setting | Default | |
+|---|---|---|
+| team-relay server | the team's server | Change only to test against another server |
+| Show a desktop notification for new messages | on | |
+| Also notify for messages in rooms | off | |
+| Sign out of team-relay | off | Turn on to remove your token; it turns itself back off |
+
+Signing out is deliberately only here, not on the panel, so it cannot be pressed by accident.
+
+## What it can access
+
+Its own storage, secrets and settings; desktop notifications; your Orca workspaces and agents
+(to list them); and typing into an agent's terminal, which it does only when you hand that agent
+a channel. It talks only to the team-relay server in its settings.
+
+To remove it: `orca plugin uninstall <key>` (`orca plugin list` shows the key).
 
 ## Develop
 
-```sh
-orca plugin validate .
-orca plugin test .          # worker (fake server + socket) and panel tests over Orca's mock host
-orca plugin check .         # renders the panel scenarios in src/panel.check.ts
-orca plugin dev watch .     # load, stream logs, reload on save
-orca plugin logs team-relay
-```
+See [DEVELOPING.md](DEVELOPING.md).
