@@ -36,6 +36,7 @@ const busy = atom(false)
 const open = atom<ChannelRow[] | null>(null)
 const closed = atom<ChannelRow[] | null>(null)
 const showClosed = atom(false)
+const showOpen = atom(true)
 /** The channel whose thread is showing, or null for the inbox. */
 const selected = atom<string | null>(null)
 const thread = atom<Thread | null>(null)
@@ -223,6 +224,14 @@ function Inbox({ s }: { s: RelayState }) {
       {!rows.length ? (
         <EmptyState icon="bell" title="No open channels" description="When a teammate opens a channel with you, it shows up here at once." />
       ) : null}
+      {rows.length ? (
+      <Collapsible
+        title={`Open (${rows.length})`}
+        description={s.unread ? `${s.unread} unread` : 'All read.'}
+        open={read(showOpen)}
+        onChange={(v) => set(showOpen, v)}
+      >
+      <Stack gap="md">
       {needsYou.length ? (
         <List label={`Needs you (${needsYou.length})`}>
           {needsYou.map((c) => <Row1 key={c.name} c={c} me={me} />)}
@@ -237,6 +246,9 @@ function Inbox({ s }: { s: RelayState }) {
         <List label={`Rooms (${rooms.length})`}>
           {rooms.map((c) => <Row1 key={c.name} c={c} me={me} />)}
         </List>
+      ) : null}
+      </Stack>
+      </Collapsible>
       ) : null}
       <Collapsible
         title="Closed"

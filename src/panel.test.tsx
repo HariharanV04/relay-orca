@@ -72,6 +72,11 @@ test('the inbox groups channels and has no sign-out button', async () => {
   assert.ok(p.find({ label: /Waiting on others \(1\)/ }) || p.find({ text: /Waiting on others \(1\)/ }), 'waiting group')
   assert.ok(p.find({ label: /Rooms \(1\)/ }) || p.find({ text: /Rooms \(1\)/ }), 'rooms group')
   assert.equal(p.find({ text: /sign out/i }), null)
+  // The open channels fold away like the closed ones.
+  await p.toggle({ label: 'Open (3)' })
+  assert.equal(p.find({ label: 'fix agent retries' }), null)
+  await p.toggle({ label: 'Open (3)' })
+  assert.ok(p.find({ label: 'fix agent retries' }))
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })
