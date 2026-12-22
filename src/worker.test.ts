@@ -335,7 +335,9 @@ function agentHost(state: { s: string }, storage: Record<string, unknown> = {}, 
     results: {
       'terminal.create': () => ({ terminalId: 'upd1' }),
       'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'docuflow', path: 'x', branch: 'main', hostId: null, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 1 } }], truncated: false },
-      'agents.list': () => ({ agents: state.s === 'gone' ? [] : [{ terminalId: 't1', title: 'fix retries', agent: 'claude', state: state.s, stateStartedAt: 1 }] }),
+      'agents.list': () => ({ agents: state.s === 'gone' ? [] : [{ terminalId: 't1', title: 'fix retries', agent: 'claude', state: state.s, stateStartedAt: 1, sessionId: 's1' }] }),
+      'agent.listSessions': () => ({ sessions: [{ sessionId: 's1', agent: 'claude', title: 'fix retries', workspaceId: 'w1', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: 1, messageCount: 1, totalTokens: 1, running: state.s !== 'gone' }], truncated: false }),
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'docuflow', terminals: [] },
       'terminal.sendText': () => ({ accepted: true })
     }
   })
@@ -347,7 +349,7 @@ test('agents are listed from every workspace', async () => {
   const host = agentHost({ s: 'done' })
   const worker = await mountWorker(main, { host })
   const { agents } = await worker.request('relay.agents')
-  assert.deepEqual(agents, [{ workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'done' }])
+  assert.deepEqual(agents, [{ workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'done', current: true }])
   await worker.deactivate()
 })
 
@@ -535,5 +537,44 @@ test('auto-update off: the release is only announced', async () => {
   await flush()
   assert.equal(host.callsOf('terminal.create').length, 0)
   assert.equal((await worker.request('relay.state')).latest, '9.0.0')
+  await worker.deactivate()
+})
+
+test('closed sessions are left out, generic tabs get the session title, and the current one is marked', async () => {
+  fakeNet()
+  const now = Date.now()
+  const host = mockHost({
+    secrets: { token: GOOD },
+    results: {
+      'workspace.list': { workspaces: [
+        { id: 'w1', kind: 'worktree', name: 'docuflow', path: 'x', branch: 'main', hostId: null, status: { state: 'active', unread: false, terminalCount: 3, lastActivityAt: 1 } },
+        { id: 'w2', kind: 'worktree', name: 'other', path: 'y', branch: 'main', hostId: null, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 1 } }
+      ], truncated: false },
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'docuflow', terminals: [] },
+      'agent.listSessions': { sessions: [
+        { sessionId: 's-live', agent: 'claude', title: 'Fix the invoice parser retries', workspaceId: 'w1', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: now - 1000, messageCount: 4, totalTokens: 1, running: true },
+        { sessionId: 's-old', agent: 'claude', title: 'old work', workspaceId: 'w1', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: now - 9e6, messageCount: 4, totalTokens: 1, running: true },
+        { sessionId: 's-dead', agent: 'claude', title: 'gone', workspaceId: 'w1', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: 1, messageCount: 4, totalTokens: 1, running: false },
+        { sessionId: 's-far', agent: 'claude', title: 'elsewhere', workspaceId: 'w2', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: now, messageCount: 4, totalTokens: 1, running: true }
+      ], truncated: false },
+      'agents.list': (p: { workspaceId: string }) => ({ agents: p.workspaceId === 'w1' ? [
+        { terminalId: 't-live', title: 'Terminal 3', agent: 'claude', state: 'done', stateStartedAt: now - 5000, sessionId: 's-live' },
+        { terminalId: 't-old', title: 'doom', agent: 'claude', state: 'done', stateStartedAt: now - 9e6, sessionId: 's-old' },
+        { terminalId: 't-dead', title: 'spiderman', agent: 'claude', state: 'done', stateStartedAt: 1, sessionId: 's-dead' },
+        { terminalId: 't-nosess', title: 'ITR-DocuFlow · 9', agent: 'codex', state: 'done', stateStartedAt: 1, sessionId: null }
+      ] : [
+        { terminalId: 't-far', title: 'far', agent: 'claude', state: 'done', stateStartedAt: now, sessionId: 's-far' }
+      ] })
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const { agents } = await worker.request('relay.agents')
+  assert.deepEqual(agents.map((a) => a.terminalId), ['t-live', 't-far', 't-old'], 'dead and stale ones are gone; current first')
+  assert.equal(agents[0].title, 'Fix the invoice parser retries')
+  assert.equal(agents[0].current, true, 'the workspace on screen wins over a newer session elsewhere')
+  assert.equal(agents.filter((a) => a.current).length, 1)
+  assert.equal(agents[2].title, 'doom')
+  assert.equal(agents[2].session, 'old work')
+  await assert.rejects(worker.request('relay.handTo', { name: 'leo-2-git-1', target: { ...TARGET, terminalId: 't-dead' }, link: false }), /no longer running/)
   await worker.deactivate()
 })

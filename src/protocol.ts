@@ -109,6 +109,11 @@ export type OrcaAgent = {
   title: string
   agent: string
   state: 'working' | 'blocked' | 'waiting' | 'done'
+  /** The session's own title (its name, or the start of its first message), when Orca has one. */
+  session?: string
+  /** The session you are most likely working in now: the most recently active one, in the
+   *  workspace on screen when it has one. At most one agent has it. */
+  current?: boolean
 }
 
 /** ask: the agent drafts and waits for your OK. auto: it answers on its own if it can. */

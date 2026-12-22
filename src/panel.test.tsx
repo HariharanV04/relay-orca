@@ -330,3 +330,23 @@ test('while an update runs, the panel says so instead of offering it', async () 
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })
+
+test('an open thread offers one press to send it to the current session', async () => {
+  const { h, calls } = host({ 'relay.agents': { agents: [
+    { workspaceId: 'w1', workspace: 'docuflow', terminalId: 't9', title: 'Fix the invoice parser', agent: 'claude', state: 'done', current: true },
+    { workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'done' }
+  ] } })
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  await p.press({ text: /leo-2-git-1/ })
+  await p.settled()
+  await p.press({ text: 'Send to Fix the invoice parser' })
+  await p.settled()
+  const sent = calls.find((c) => c.name === 'relay.handTo')?.input as { target: { terminalId: string; mode: string }; link: boolean }
+  assert.equal(sent.target.terminalId, 't9')
+  assert.equal(sent.target.mode, 'ask')
+  assert.equal(sent.link, false)
+  assert.ok(p.find({ text: 'Another agent…' }))
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})

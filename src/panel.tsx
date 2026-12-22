@@ -116,6 +116,8 @@ function openThread(name: string): Promise<void> {
   set(confirming, null)
   set(hand, null)
   set(handed, null)
+  // Which session is current changes as you work, so look again each time a thread opens.
+  void loadAgents().catch(() => {})
   return run(() => loadThread(name))
 }
 
@@ -814,7 +816,17 @@ function PeopleView() {
 const STATE_WORD = { working: 'working', blocked: 'needs you', waiting: 'needs you', done: 'idle' } as const
 
 function agentLabel(a: OrcaAgent): string {
-  return `${a.title} · ${a.agent} · ${a.workspace} (${STATE_WORD[a.state]})`
+  return `${a.current ? 'Current session: ' : ''}${a.title} · ${a.agent} · ${a.workspace} (${STATE_WORD[a.state]})`
+}
+
+/** One press: this channel to the session you are working in, asking you first. */
+function sendToCurrent(name: string, a: OrcaAgent): Promise<void> {
+  const target: AgentLink = { terminalId: a.terminalId, workspaceId: a.workspaceId, title: a.title, agent: a.agent, mode: 'ask' }
+  return run(async () => {
+    const out = await plugin.request('relay.handTo', { name, target, link: false })
+    set(handed, out.sent ? `Sent to ${a.title}. It drafts an answer and asks you first.` : `${a.title} is busy; it gets this as soon as it finishes its turn.`)
+    await loadLinks()
+  })
 }
 
 /** Give this channel to one of your coding agents in Orca. */
@@ -824,6 +836,9 @@ function HandOff({ name }: { name: string }) {
   const waiting = read(queued).includes(name)
   const working = read(busy)
   if (!h) {
+    const list = read(agents)
+    if (!list) loadOnce(`agents:${name}`, loadAgents)
+    const current = list?.find((a) => a.current)
     return (
       <Stack gap="xs">
         {linked ? (
@@ -835,8 +850,15 @@ function HandOff({ name }: { name: string }) {
           </Row>
         ) : null}
         {read(handed) ? <Text muted size="sm">{read(handed)}</Text> : null}
+        {current && !linked ? (
+          <Row gap="xs">
+            <Button size="sm" icon="bot" disabled={working} tooltip={`${current.agent} · ${current.workspace} · ${STATE_WORD[current.state]}`}
+              onPress={() => sendToCurrent(name, current)}>{`Send to ${current.title}`}</Button>
+            <IconButton icon="refresh" label="Look again for your current session" size="sm" variant="ghost" disabled={working} onPress={() => run(loadAgents)} />
+          </Row>
+        ) : null}
         <Row gap="xs">
-          <Button size="sm" variant="outline" icon="bot" onPress={startHand}>{linked ? 'Change agent…' : 'Hand to an agent…'}</Button>
+          <Button size="sm" variant="outline" icon="bot" onPress={startHand}>{linked ? 'Change agent…' : current ? 'Another agent…' : 'Hand to an agent…'}</Button>
           {waiting && !linked ? <Text muted size="xs">Waiting for the agent to finish.</Text> : null}
         </Row>
       </Stack>
@@ -953,7 +975,7 @@ function OrcaAgents() {
           const isListener = listener?.terminalId === a.terminalId
           return (
             <ListItem key={a.terminalId} icon="bot" title={isListener ? `${a.title} · listening` : a.title}
-              description={`${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`}>
+              description={`${a.current ? 'current · ' : ''}${a.agent} · ${a.workspace} · ${STATE_WORD[a.state]}${a.session ? ` · “${a.session}”` : ''}${chans.length ? ` · gets ${chans.join(', ')}` : ''}`}>
               {isListener ? (
                 <Button size="sm" variant="ghost" onPress={stopListening}>Stop</Button>
               ) : (

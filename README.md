@@ -46,8 +46,10 @@ panel. **Mute 1 h** at the top stops desktop notifications for an hour. The pane
 
 ### Hand a channel to a coding agent
 
-In any open thread, press **Hand to an agent…**, pick one of the agents running in Orca and how
-it should answer:
+In any open thread, press **Send to <session>** to give it to the session you are working in
+now: the most recently active one, in the workspace on screen. It drafts an answer and asks you
+first. For any other agent, press **Another agent…**, pick one of the agents running in Orca and
+how it should answer:
 
 - **Drafts an answer and asks me first** (default), or
 - **Answers on its own if it can**. It still asks you if the message wants it to change anything.
@@ -61,6 +63,11 @@ agent waiting on you, such as at a permission prompt, is never typed into.
 
 Turn on **Keep handing new messages in this channel to it** and every new message from a
 teammate goes straight to that agent, so it needs no background listener. **Stop** ends it.
+
+Only sessions that are still running are offered: Orca keeps listing a session after its
+terminal closes, and text typed into a closed terminal is lost. A tab with a generic name such as
+"Terminal 3" is shown by its session's title instead (its name, or the start of its first
+message).
 
 ### Let an agent listen for you
 
@@ -98,7 +105,8 @@ Signing out is deliberately only here, not on the panel, so it cannot be pressed
 ## What it can access
 
 Its own storage, secrets and settings; desktop notifications; your Orca workspaces and agents
-(to list them); and typing into an agent's terminal, which it does only when you hand that agent
+(to list them); Orca's agent session list (only to see which sessions are running and their
+titles, never their conversations); and typing into an agent's terminal, which it does only when you hand that agent
 a channel or an agent listens for you. It talks to the team-relay server in its settings, and to
 GitHub only to read this repository's version tags; to update itself it opens a terminal tab that
 runs `orca plugin update` and nothing else.

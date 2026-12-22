@@ -9,7 +9,7 @@ const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
 const RECENT = 20
 /** Kept equal to orca-plugin.json's version (scripts/publish-orca.sh refuses a mismatch). */
-export const VERSION = '0.6.0'
+export const VERSION = '0.7.0'
 const RELEASES = 'https://api.github.com/repos/HariharanV04/relay-orca/tags?per_page=20'
 const UPDATE_CHECK_MS = 2 * 60 * 60_000
 /** The released plugin's key (the dev copy is local.team-relay and is never updated this way). */
@@ -528,24 +528,72 @@ function isLinks(v: unknown): v is Record<string, AgentLink> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
+type RawAgent = { terminalId: string | null; title: string | null; agent: string | null; state: OrcaAgent['state']; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }
+type Sessions = Map<string, { title: string; updatedAt: number }>
+
+/** Running sessions by id, from Orca's session history (history:read). null when Relay may not
+ *  read it, in which case every agent Orca lists is offered, as before. */
+async function runningSessions(orca: OrcaWorkerApi): Promise<Sessions | null> {
+  try {
+    const { sessions } = await orca.host.call('agent.listSessions', { limit: 200 })
+    return new Map(sessions.filter((s) => s.running).map((s) => [s.sessionId, { title: s.title, updatedAt: s.updatedAt }]))
+  } catch (e) {
+    orca.log(`sessions: ${(e as Error).message}`)
+    return null
+  }
+}
+
+/** Orca keeps listing an agent after its terminal has closed, and typing into a closed terminal
+ *  is "accepted" and lost. So an agent counts only while its session is running; one with no
+ *  session id counts while it is busy, or was active in the last few hours. */
+const NO_SESSION_FRESH_MS = 3 * 60 * 60_000
+function alive(a: RawAgent, sessions: Sessions | null): boolean {
+  if (!a.terminalId) return false
+  if (!sessions) return true
+  if (a.sessionId) return sessions.has(a.sessionId)
+  return a.state !== 'done' || Date.now() - a.stateStartedAt < NO_SESSION_FRESH_MS
+}
+
+const GENERIC_TITLE = /^(terminal|tab|shell|powershell|pwsh|bash|zsh|cmd)( ?\d+)?$/i
+function oneLine(s: string, max: number): string {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t
+}
+
 async function listAgents(orca: OrcaWorkerApi): Promise<OrcaAgent[]> {
-  const { workspaces } = await orca.host.call('workspace.list', { includeStatus: true })
-  const out: OrcaAgent[] = []
+  const [{ workspaces }, sessions, focus] = await Promise.all([
+    orca.host.call('workspace.list', { includeStatus: true }),
+    runningSessions(orca),
+    orca.host.call('workspace.readContext', {}).catch(() => null)
+  ])
+  const out: (OrcaAgent & { active: number })[] = []
   for (const w of workspaces.filter((w) => !w.status || w.status.terminalCount > 0).slice(0, 20)) {
     try {
       const { agents } = await orca.host.call('agents.list', { workspaceId: w.id })
-      for (const a of agents) {
-        if (!a.terminalId) continue
+      for (const a of agents as RawAgent[]) {
+        if (!alive(a, sessions) || !a.terminalId) continue
+        const s = a.sessionId ? sessions?.get(a.sessionId) : undefined
+        const session = s?.title ? oneLine(s.title, 70) : undefined
+        const own = a.title && !GENERIC_TITLE.test(a.title.trim()) ? a.title : null
         out.push({
           workspaceId: w.id, workspace: w.name, terminalId: a.terminalId,
-          title: a.title || a.task?.title || a.agent || 'agent', agent: a.agent || 'agent', state: a.state
+          // A tab named "Terminal 3" says nothing: the session's own title does.
+          title: own || session || a.task?.title || `${a.agent || 'agent'} in ${a.title || 'a terminal'}`,
+          agent: a.agent || 'agent', state: a.state,
+          ...(session && session !== own ? { session } : {}),
+          active: Math.max(a.stateStartedAt || 0, s?.updatedAt || 0)
         })
       }
     } catch (e) {
       orca.log(`agents in ${w.name}: ${(e as Error).message}`)
     }
   }
-  return out
+  // The current one: most recently active, preferring the workspace on screen.
+  const here = out.filter((a) => a.workspaceId === focus?.workspaceId)
+  const pool = here.length ? here : out
+  const current = pool.reduce<(typeof out)[number] | null>((m, a) => (!m || a.active > m.active ? a : m), null)
+  out.sort((a, b) => (a === current ? -1 : b === current ? 1 : b.active - a.active))
+  return out.map(({ active: _active, ...a }) => (a.terminalId === current?.terminalId ? { ...a, current: true } : a))
 }
 
 async function setLink(orca: OrcaWorkerApi, L: Live, name: string, target: AgentLink | null): Promise<void> {
@@ -566,9 +614,12 @@ function postLinks(orca: OrcaWorkerApi, L: Live): void {
 }
 
 async function agentState(orca: OrcaWorkerApi, target: AgentLink): Promise<OrcaAgent['state'] | 'gone'> {
-  const { agents } = await orca.host.call('agents.list', { workspaceId: target.workspaceId })
-  const a = agents.find((x) => x.terminalId === target.terminalId)
-  return a ? a.state : 'gone'
+  const [{ agents }, sessions] = await Promise.all([
+    orca.host.call('agents.list', { workspaceId: target.workspaceId }),
+    runningSessions(orca)
+  ])
+  const a = (agents as RawAgent[]).find((x) => x.terminalId === target.terminalId)
+  return a && alive(a, sessions) ? a.state : 'gone'
 }
 
 async function handTo(orca: OrcaWorkerApi, L: Live, name: string, target: AgentLink): Promise<{ sent: boolean; queued: boolean }> {
