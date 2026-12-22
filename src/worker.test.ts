@@ -334,6 +334,7 @@ function agentHost(state: { s: string }, storage: Record<string, unknown> = {}, 
     settings: settings as never,
     results: {
       'terminal.create': () => ({ terminalId: 'upd1' }),
+      'terminal.focus': () => ({ focused: true }),
       'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'docuflow', path: 'x', branch: 'main', hostId: null, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 1 } }], truncated: false },
       'agents.list': () => ({ agents: state.s === 'gone' ? [] : [{ terminalId: 't1', title: 'fix retries', agent: 'claude', state: state.s, stateStartedAt: 1, sessionId: 's1' }] }),
       'agent.listSessions': () => ({ sessions: [{ sessionId: 's1', agent: 'claude', title: 'fix retries', workspaceId: 'w1', hostId: 'local', branch: 'main', createdAt: 1, updatedAt: 1, messageCount: 1, totalTokens: 1, running: state.s !== 'gone' }], truncated: false }),
@@ -576,5 +577,36 @@ test('closed sessions are left out, generic tabs get the session title, and the 
   assert.equal(agents[2].title, 'doom')
   assert.equal(agents[2].session, 'old work')
   await assert.rejects(worker.request('relay.handTo', { name: 'leo-2-git-1', target: { ...TARGET, terminalId: 't-dead' }, link: false }), /no longer running/)
+  await worker.deactivate()
+})
+
+test('a hand-off is tracked from sent to working to answered, and can be shown', async () => {
+  fakeNet()
+  const host = agentHost({ s: 'done' })
+  host.data()
+  const worker = await mountWorker(main, { host })
+  await flush()
+  const ws = FakeSocket.all[0]
+  ws.fire('open')
+  ws.message({ type: 'hello', account: 'hari', kind: 'orca', at: 1 })
+  await worker.request('relay.handTo', { name: 'leo-2-git-1', target: TARGET, link: false })
+  const status = async () => (await worker.request('relay.handoffs')).handoffs.map((h) => h.status)
+  assert.deepEqual(await status(), ['sent'])
+  await worker.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state: 'done', receivedAt: 2 })
+  await flush()
+  assert.deepEqual(await status(), ['sent'], 'a done right after typing is the old turn, not this one')
+  await worker.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state: 'working', receivedAt: 3 })
+  await flush()
+  assert.deepEqual(await status(), ['working'])
+  await worker.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p', terminalId: 't1', state: 'blocked', receivedAt: 4 })
+  await flush()
+  assert.deepEqual(await status(), ['needs-you'])
+  ws.message({ type: 'message', channel: 'leo-2-git-1', id: 40, from: 'hari-3', turn: 2, at: 5 })
+  await flush()
+  assert.deepEqual(await status(), ['answered'])
+  assert.ok(host.data().storage.handoffs, 'kept across restarts')
+  assert.deepEqual((await worker.request('relay.clearHandoffs')).handoffs, [])
+  await worker.request('relay.focus', { terminalId: 't1' })
+  assert.equal((host.callsOf('terminal.focus') as { terminalId: string }[])[0].terminalId, 't1')
   await worker.deactivate()
 })

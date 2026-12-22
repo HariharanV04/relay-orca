@@ -64,6 +64,13 @@ agent waiting on you, such as at a permission prompt, is never typed into.
 Turn on **Keep handing new messages in this channel to it** and every new message from a
 teammate goes straight to that agent, so it needs no background listener. **Stop** ends it.
 
+**Following it.** Every hand-off shows in the Inbox under **Handed to agents**, and at the top of
+its thread: *waiting for it to finish its turn*, *handed over*, *working on it*, *needs you in
+its terminal* (it is asking you something), *finished its turn, no reply sent yet*, *answered*
+(a reply from your account appeared in the channel), or *session closed before it got it*.
+**Show** switches Orca to that agent's terminal; **Open** opens the channel. **Clear finished**
+tidies the list. The last 30 are kept.
+
 Only sessions that are still running are offered: Orca keeps listing a session after its
 terminal closes, and text typed into a closed terminal is lost. A tab with a generic name such as
 "Terminal 3" is shown by its session's title instead (its name, or the start of its first
@@ -106,7 +113,7 @@ Signing out is deliberately only here, not on the panel, so it cannot be pressed
 
 Its own storage, secrets and settings; desktop notifications; your Orca workspaces and agents
 (to list them); Orca's agent session list (only to see which sessions are running and their
-titles, never their conversations); and typing into an agent's terminal, which it does only when you hand that agent
+titles, never their conversations); switching Orca to an agent's terminal when you press Show; and typing into an agent's terminal, which it does only when you hand that agent
 a channel or an agent listens for you. It talks to the team-relay server in its settings, and to
 GitHub only to read this repository's version tags; to update itself it opens a terminal tab that
 runs `orca plugin update` and nothing else.

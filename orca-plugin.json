@@ -93,6 +93,9 @@
       "kind": "history:read"
     },
     {
+      "kind": "workspace:write"
+    },
+    {
       "kind": "secrets:own"
     },
     {

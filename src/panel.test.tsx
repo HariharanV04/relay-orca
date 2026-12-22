@@ -65,6 +65,10 @@ function host(extra: Record<string, unknown> = {}) {
         calls.push({ name: 'relay.updateNow', input: null })
         return { ...live, latest: '9.0.0', updateStarted: Date.now() }
       },
+      'relay.focus': (input: unknown) => {
+        calls.push({ name: 'relay.focus', input })
+        return { focused: true }
+      },
       'relay.listen': (input: { target: unknown }) => {
         calls.push({ name: 'relay.listen', input })
         return { ...live, listener: input.target as never }
@@ -347,6 +351,30 @@ test('an open thread offers one press to send it to the current session', async 
   assert.equal(sent.target.mode, 'ask')
   assert.equal(sent.link, false)
   assert.ok(p.find({ text: 'Another agent…' }))
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('hand-offs are listed with their status and open their thread', async () => {
+  const now = Date.now()
+  const { h, calls } = host({ 'relay.handoffs': { handoffs: [
+    { channel: 'leo-2-git-1', terminalId: 't1', workspaceId: 'w1', title: 'fix retries', agent: 'claude', mode: 'ask', at: now, updated: now, status: 'working' },
+    { channel: 'cara-1-ops-1', terminalId: 't2', workspaceId: 'w1', title: 'ops', agent: 'claude', mode: 'ask', at: now, updated: now, status: 'answered' }
+  ] } })
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  assert.deepEqual(p.errors, [])
+  assert.ok(p.find({ label: 'Handed to agents (2)' }) || p.find({ text: 'Handed to agents (2)' }))
+  assert.ok(p.find({ text: /1 still going/ }))
+  assert.ok(p.find({ label: 'leo-2-git-1 → fix retries' }))
+  assert.ok(p.find({ text: /working on it/ }))
+  assert.ok(p.find({ text: 'Clear finished' }))
+  await p.press({ text: 'Open' })
+  await p.settled()
+  assert.ok(p.find({ text: /fix retries: working on it/ }), 'the thread says who has it')
+  await p.press({ text: 'Show session' })
+  await p.settled()
+  assert.ok(calls.some((c) => c.name === 'relay.focus'))
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })

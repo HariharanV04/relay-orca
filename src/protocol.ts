@@ -116,6 +116,21 @@ export type OrcaAgent = {
   current?: boolean
 }
 
+/** One channel given to one agent session, and how far it got. */
+export type HandoffStatus = 'queued' | 'sent' | 'working' | 'needs-you' | 'done' | 'answered' | 'gone'
+export type Handoff = {
+  channel: string
+  terminalId: string
+  workspaceId: string
+  title: string
+  agent: string
+  mode: 'ask' | 'auto'
+  /** When it was handed over, and when its status last changed (ms). */
+  at: number
+  updated: number
+  status: HandoffStatus
+}
+
 /** ask: the agent drafts and waits for your OK. auto: it answers on its own if it can. */
 export type HandMode = 'ask' | 'auto'
 
@@ -156,6 +171,12 @@ declare module 'orca' {
     }
     'relay.unlink': { input: { name: string }; output: { links: Record<string, AgentLink> } }
     'relay.links': { output: { links: Record<string, AgentLink>; queued: string[] } }
+    /** What was handed to which session, newest first, and how far each got. */
+    'relay.handoffs': { output: { handoffs: Handoff[] } }
+    /** Forget the hand-offs that are finished (answered, done or gone). */
+    'relay.clearHandoffs': { output: { handoffs: Handoff[] } }
+    /** Show an agent's terminal in Orca. */
+    'relay.focus': { input: { terminalId: string }; output: { focused: boolean } }
     /** Update Relay to the newest release now, in a background terminal. */
     'relay.updateNow': { output: RelayState }
     /** Make one agent your listener (null stops). */
@@ -168,5 +189,6 @@ declare module 'orca' {
     /** Something happened in one of your channels: refresh what shows it. */
     'relay.activity': { type: string; channel: string }
     'relay.links': { links: Record<string, AgentLink>; queued: string[] }
+    'relay.handoffs': { handoffs: Handoff[] }
   }
 }

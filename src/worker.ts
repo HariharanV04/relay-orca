@@ -3,7 +3,7 @@
 // turns each push into an unread count on the status bar, a desktop notification and a post to
 // open panels. Orca keeps it running while the plugin is enabled (it has a status bar item).
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentLink, ChannelRow, OrcaAgent, RelayEvent, RelayState, Thread } from './protocol'
+import type { AgentLink, ChannelRow, OrcaAgent, RelayEvent, RelayState, Thread, Handoff, HandoffStatus } from './protocol'
 
 const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
@@ -52,6 +52,8 @@ type Live = {
   updateTimer?: unknown
   /** When Relay last typed into each terminal: more arriving soon after waits and goes together. */
   sentAt: Map<string, number>
+  /** What was handed to which agent session and how far it got, newest first. */
+  handoffs: Handoff[]
 }
 
 let live: Live | null = null
@@ -62,6 +64,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const mutedUntil = await orca.storage.get('mutedUntil')
   const storedLinks = await orca.storage.get('links')
   const storedListener = await orca.storage.get('listener')
+  const storedHandoffs = await orca.storage.get('handoffs')
   live = {
     ws: null,
     ping: null,
@@ -76,6 +79,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     links: isLinks(storedLinks) ? storedLinks : {},
     queue: new Map(),
     sentAt: new Map(),
+    handoffs: Array.isArray(storedHandoffs) ? (storedHandoffs as unknown as Handoff[]) : [],
     state: {
       signedIn: false,
       account: null,
@@ -195,9 +199,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.events.on('agent.status.changed', async (e) => {
     // Only an agent that has finished its turn gets typed into: never one that is working,
     // and never one waiting on a person (a permission prompt must not receive our Enter).
-    if (e.state !== 'done' || !e.terminalId) return
+    if (!e.terminalId) return
+    await followAgent(orca, L, e.terminalId, e.state)
+    if (e.state !== 'done') return
     await flush(orca, L, e.terminalId)
   })
+  orca.panels.handle('relay.handoffs', () => ({ handoffs: L.handoffs }))
+  orca.panels.handle('relay.clearHandoffs', async () => {
+    await saveHandoffs(orca, L, L.handoffs.filter((h) => !FINISHED.has(h.status)))
+    return { handoffs: L.handoffs }
+  })
+  orca.panels.handle('relay.focus', async ({ terminalId }) => orca.host.call('terminal.focus', { terminalId }))
   orca.panels.handle('relay.viewing', ({ name }) => {
     L.viewing = name || null
     return { ok: true }
@@ -399,6 +411,7 @@ async function onEvent(orca: OrcaWorkerApi, L: Live, ev: RelayEvent): Promise<vo
   const me = L.state.account
   const mine = !!me && (from === me || from.startsWith(`${me}-`))
   // Only a new channel to you, or a new message in one, from someone else, is news.
+  if (mine && ev.type === 'message') await answered(orca, L, String(ev.channel))
   if ((ev.type !== 'message' && ev.type !== 'opened') || mine) {
     void refreshUnread(orca, L)
     return
@@ -625,6 +638,7 @@ async function agentState(orca: OrcaWorkerApi, target: AgentLink): Promise<OrcaA
 async function handTo(orca: OrcaWorkerApi, L: Live, name: string, target: AgentLink): Promise<{ sent: boolean; queued: boolean }> {
   const state = await agentState(orca, target)
   if (state === 'gone') {
+    await track(orca, L, [name], target, 'gone')
     if (L.links[name]?.terminalId === target.terminalId) await setLink(orca, L, name, null)
     throw coded('not_found', `${target.title} is no longer running, so ${name} was not handed to it.`)
   }
@@ -638,6 +652,7 @@ async function handTo(orca: OrcaWorkerApi, L: Live, name: string, target: AgentL
   const q = L.queue.get(target.terminalId) || new Map<string, AgentLink>()
   q.set(name, target)
   L.queue.set(target.terminalId, q)
+  await track(orca, L, [name], target, 'queued')
   postLinks(orca, L)
   if (recent) net.setTimeout(() => void flushIfIdle(orca, L, target), SETTLE_MS)
   return { sent: false, queued: true }
@@ -683,6 +698,7 @@ async function send(orca: OrcaWorkerApi, L: Live, target: AgentLink, names: stri
   const { accepted } = await orca.host.call('terminal.sendText', { terminalId: target.terminalId, text, enter: true })
   if (!accepted) throw coded('unavailable', `${target.title} did not accept the text.`)
   L.sentAt.set(target.terminalId, Date.now())
+  await track(orca, L, names, target, 'sent')
 }
 
 /** One line (a newline would submit early), with the teammate's words quoted as data. */
@@ -753,4 +769,52 @@ async function startUpdate(orca: OrcaWorkerApi, L: Live, version: string): Promi
   await change(orca, L, { updateStarted: at })
   orca.log(`updating to ${version}`)
   await orca.host.call('terminal.create', { workspaceId: w.id, title: `Relay update to ${version}`, command: `orca plugin update ${RELEASED_KEY}` })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tracking hand-offs: each channel given to a session moves queued → sent → working → done (its
+// turn ended) or needs-you (it is asking you something) → answered (a reply from your account
+// appeared in the channel). gone: the session closed first.
+// ---------------------------------------------------------------------------------------------
+
+const MAX_HANDOFFS = 30
+const FINISHED = new Set<HandoffStatus>(['answered', 'done', 'gone'])
+const FOLLOWING = new Set<HandoffStatus>(['sent', 'working', 'needs-you'])
+
+async function saveHandoffs(orca: OrcaWorkerApi, L: Live, list: Handoff[]): Promise<void> {
+  L.handoffs = list.slice(0, MAX_HANDOFFS)
+  await orca.storage.set('handoffs', L.handoffs as never)
+  orca.panels.post('relay.handoffs', { handoffs: L.handoffs })
+}
+
+async function track(orca: OrcaWorkerApi, L: Live, names: string[], target: AgentLink, status: HandoffStatus): Promise<void> {
+  const now = Date.now()
+  let list = L.handoffs
+  for (const channel of names) {
+    const old = list.find((h) => h.channel === channel && h.terminalId === target.terminalId && !FINISHED.has(h.status))
+    const h: Handoff = {
+      channel, terminalId: target.terminalId, workspaceId: target.workspaceId, title: target.title, agent: target.agent,
+      mode: target.mode, at: old?.at ?? now, updated: now, status
+    }
+    list = [h, ...list.filter((x) => x !== old)]
+  }
+  await saveHandoffs(orca, L, list)
+}
+
+async function followAgent(orca: OrcaWorkerApi, L: Live, terminalId: string, state: string): Promise<void> {
+  const next: HandoffStatus | null = state === 'working' ? 'working' : state === 'done' ? 'done' : state === 'blocked' || state === 'waiting' ? 'needs-you' : null
+  if (!next || !L.handoffs.some((h) => h.terminalId === terminalId && FOLLOWING.has(h.status))) return
+  const now = Date.now()
+  await saveHandoffs(orca, L, L.handoffs.map((h) =>
+    h.terminalId === terminalId && FOLLOWING.has(h.status) && h.status !== next
+      // A "done" right after typing can be the old turn ending: only count it once it worked.
+      && !(next === 'done' && h.status === 'sent')
+      ? { ...h, status: next, updated: now } : h))
+}
+
+async function answered(orca: OrcaWorkerApi, L: Live, channel: string): Promise<void> {
+  if (!L.handoffs.some((h) => h.channel === channel && (FOLLOWING.has(h.status) || h.status === 'done'))) return
+  const now = Date.now()
+  await saveHandoffs(orca, L, L.handoffs.map((h) =>
+    h.channel === channel && (FOLLOWING.has(h.status) || h.status === 'done') ? { ...h, status: 'answered', updated: now } : h))
 }

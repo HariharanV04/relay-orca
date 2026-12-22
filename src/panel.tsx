@@ -32,7 +32,7 @@ import {
   Textarea,
   type PanelContext
 } from 'orca'
-import type { AgentLink, ChannelRow, HandMode, Note, NoteRow, OrcaAgent, People, RelayState, Thread } from './protocol'
+import type { AgentLink, ChannelRow, HandMode, Handoff, HandoffStatus, Note, NoteRow, OrcaAgent, People, RelayState, Thread } from './protocol'
 
 const state = atom<RelayState | null>(null)
 const token = atom('')
@@ -45,6 +45,8 @@ const showClosed = atom(false)
 const showOpen = atom('relay.showOpen', true, { persist: 'plugin' })
 const tab = atom('relay.tab', 'inbox', { persist: 'plugin' })
 const showTeam = atom('relay.showTeam', true, { persist: 'plugin' })
+const showHandoffs = atom('relay.showHandoffs', true, { persist: 'plugin' })
+const handoffs = atom<Handoff[]>([])
 
 // New channel by hand.
 type Compose = { to: string[]; topic: string; text: string; scope: string; otherScope: string; open: boolean }
@@ -277,6 +279,8 @@ export function setup(ctx: PanelContext): void {
   tried.clear()
   ctx.subscriptions.push({ dispose: () => void plugin.request('relay.viewing', { name: null }).catch(() => {}) })
   ctx.subscriptions.push(plugin.on('relay.changed', (s) => set(state, s)))
+  ctx.subscriptions.push(plugin.on('relay.handoffs', (h) => set(handoffs, h.handoffs)))
+  void plugin.request('relay.handoffs').then((h) => set(handoffs, h.handoffs)).catch(() => {})
   ctx.subscriptions.push(plugin.on('relay.links', (l) => {
     set(links, l.links)
     set(queued, l.queued)
@@ -413,6 +417,7 @@ function Inbox({ s }: { s: RelayState }) {
   return (
     <Stack gap="md">
       <ListenerLine />
+      <Handoffs />
       <Row justify="between">
         <Button size="sm" icon="add" onPress={() => startCompose()}>New channel</Button>
         <Row gap="xs">
@@ -522,6 +527,7 @@ function ThreadView() {
         )}
       </Stack>
       <Separator />
+      <HandoffLine name={c.name} />
       {isOpen ? <HandOff name={c.name} /> : null}
       {isOpen ? (
         <Stack gap="sm">
@@ -937,6 +943,77 @@ function UpdateNotice({ s }: { s: RelayState }) {
         </Row>
       </Stack>
     </Callout>
+  )
+}
+
+const HANDOFF_WORD: Record<HandoffStatus, string> = {
+  queued: 'waiting for it to finish its turn',
+  sent: 'handed over',
+  working: 'working on it',
+  'needs-you': 'needs you in its terminal',
+  done: 'finished its turn, no reply sent yet',
+  answered: 'answered',
+  gone: 'session closed before it got it'
+}
+const ACTIVE = new Set<HandoffStatus>(['queued', 'sent', 'working', 'needs-you', 'done'])
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`
+}
+
+function focusAgent(terminalId: string): Promise<void> {
+  return run(async () => {
+    const { focused } = await plugin.request('relay.focus', { terminalId })
+    if (!focused) set(error, 'Orca did not switch to that session; it may have closed.')
+  })
+}
+
+/** Everything handed to an agent session, so you can see what each is doing with it. */
+function Handoffs() {
+  const list = read(handoffs)
+  if (!list.length) return null
+  const active = list.filter((h) => ACTIVE.has(h.status)).length
+  return (
+    <Collapsible
+      title={`Handed to agents (${list.length})`}
+      description={active ? `${active} still going` : 'All finished.'}
+      open={read(showHandoffs)}
+      onChange={(v) => set(showHandoffs, v)}
+    >
+      <Stack gap="xs">
+        <List label="Hand-offs">
+          {list.map((h) => (
+            <ListItem key={`${h.channel}:${h.terminalId}:${h.at}`} icon="bot" title={`${h.channel} → ${h.title}`}
+              description={`${HANDOFF_WORD[h.status]} · ${ago(h.updated)}`}>
+              <Row gap="xs">
+                <Button size="sm" variant="ghost" tooltip="Open the channel" onPress={() => openThread(h.channel)}>Open</Button>
+                {h.status !== 'gone' ? (
+                  <Button size="sm" variant="ghost" tooltip="Switch to the agent's terminal" onPress={() => focusAgent(h.terminalId)}>Show</Button>
+                ) : null}
+              </Row>
+            </ListItem>
+          ))}
+        </List>
+        {list.length > active ? (
+          <Row>
+            <Button size="sm" variant="ghost" disabled={read(busy)} onPress={() => run(async () => set(handoffs, (await plugin.request('relay.clearHandoffs')).handoffs))}>Clear finished</Button>
+          </Row>
+        ) : null}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+/** In a thread: which session has it and how far it got. */
+function HandoffLine({ name }: { name: string }) {
+  const h = read(handoffs).find((x) => x.channel === name)
+  if (!h) return null
+  return (
+    <Row justify="between">
+      <Text size="sm">{`${h.title}: ${HANDOFF_WORD[h.status]} (${ago(h.updated)})`}</Text>
+      {h.status !== 'gone' ? <Button size="sm" variant="ghost" onPress={() => focusAgent(h.terminalId)}>Show session</Button> : null}
+    </Row>
   )
 }
 
