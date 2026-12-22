@@ -117,7 +117,7 @@ export type OrcaAgent = {
 }
 
 /** One channel given to one agent session, and how far it got. */
-export type HandoffStatus = 'queued' | 'sent' | 'working' | 'needs-you' | 'done' | 'answered' | 'gone'
+export type HandoffStatus = 'queued' | 'sent' | 'working' | 'needs-you' | 'done' | 'answered' | 'gone' | 'silent'
 export type Handoff = {
   channel: string
   terminalId: string

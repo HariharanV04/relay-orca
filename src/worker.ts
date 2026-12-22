@@ -699,6 +699,8 @@ async function send(orca: OrcaWorkerApi, L: Live, target: AgentLink, names: stri
   if (!accepted) throw coded('unavailable', `${target.title} did not accept the text.`)
   L.sentAt.set(target.terminalId, Date.now())
   await track(orca, L, names, target, 'sent')
+  const sentAt = Date.now()
+  net.setTimeout(() => void flagSilent(orca, L, target.terminalId, sentAt), SILENT_MS)
 }
 
 /** One line (a newline would submit early), with the teammate's words quoted as data. */
@@ -779,7 +781,10 @@ async function startUpdate(orca: OrcaWorkerApi, L: Live, version: string): Promi
 
 const MAX_HANDOFFS = 30
 const FINISHED = new Set<HandoffStatus>(['answered', 'done', 'gone'])
-const FOLLOWING = new Set<HandoffStatus>(['sent', 'working', 'needs-you'])
+const FOLLOWING = new Set<HandoffStatus>(['sent', 'working', 'needs-you', 'silent'])
+/** Orca can call a session running after its terminal closed, and typing into a closed terminal
+ *  is lost without an error. So a hand-off the agent has not started on by then is flagged. */
+const SILENT_MS = 2 * 60_000
 
 async function saveHandoffs(orca: OrcaWorkerApi, L: Live, list: Handoff[]): Promise<void> {
   L.handoffs = list.slice(0, MAX_HANDOFFS)
@@ -810,6 +815,13 @@ async function followAgent(orca: OrcaWorkerApi, L: Live, terminalId: string, sta
       // A "done" right after typing can be the old turn ending: only count it once it worked.
       && !(next === 'done' && h.status === 'sent')
       ? { ...h, status: next, updated: now } : h))
+}
+
+async function flagSilent(orca: OrcaWorkerApi, L: Live, terminalId: string, sentAt: number): Promise<void> {
+  if (!L.handoffs.some((h) => h.terminalId === terminalId && h.status === 'sent' && h.updated <= sentAt)) return
+  const now = Date.now()
+  await saveHandoffs(orca, L, L.handoffs.map((h) =>
+    h.terminalId === terminalId && h.status === 'sent' && h.updated <= sentAt ? { ...h, status: 'silent', updated: now } : h))
 }
 
 async function answered(orca: OrcaWorkerApi, L: Live, channel: string): Promise<void> {

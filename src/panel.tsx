@@ -953,9 +953,10 @@ const HANDOFF_WORD: Record<HandoffStatus, string> = {
   'needs-you': 'needs you in its terminal',
   done: 'finished its turn, no reply sent yet',
   answered: 'answered',
-  gone: 'session closed before it got it'
+  gone: 'session closed before it got it',
+  silent: 'no sign it started; its terminal may be closed (press Show to check)'
 }
-const ACTIVE = new Set<HandoffStatus>(['queued', 'sent', 'working', 'needs-you', 'done'])
+const ACTIVE = new Set<HandoffStatus>(['queued', 'sent', 'working', 'needs-you', 'done', 'silent'])
 
 function ago(ms: number): string {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
