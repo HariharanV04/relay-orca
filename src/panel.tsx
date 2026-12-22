@@ -339,11 +339,7 @@ export default function Panel() {
           </Button>
         </Row>
       </Row>
-      {s.latest ? (
-        <Callout tone="info" title={`Relay ${s.latest} is available`}>
-          <Text size="sm">{`You have ${s.version}. To update, run: orca plugin update hariharanv04.team-relay`}</Text>
-        </Callout>
-      ) : null}
+      {s.latest ? <UpdateNotice s={s} /> : null}
       {muted ? (
         <Text muted size="xs">Notifications muted, back on <RelativeTime at={s.mutedUntil} format="short" muted />. Unread still counts.</Text>
       ) : null}
@@ -896,6 +892,30 @@ function startListening(a: OrcaAgent, mode: HandMode): Promise<void> {
 
 function stopListening(): Promise<void> {
   return run(async () => set(state, await plugin.request('relay.listen', { target: null })))
+}
+
+const UPDATE_GRACE_MS = 3 * 60_000
+
+/** A newer release: being installed now, or (if that did not finish) a button and the command. */
+function UpdateNotice({ s }: { s: RelayState }) {
+  const updating = s.updateStarted > 0 && Date.now() - s.updateStarted < UPDATE_GRACE_MS
+  if (updating) {
+    return (
+      <Callout tone="info" title={`Updating Relay to ${s.latest}…`}>
+        <Text size="sm">Relay restarts on the new version by itself. The "Relay update" terminal tab shows how it went; close it any time.</Text>
+      </Callout>
+    )
+  }
+  return (
+    <Callout tone="info" title={`Relay ${s.latest} is available`}>
+      <Stack gap="xs">
+        <Text size="sm">{`You have ${s.version}. If Update now does not finish, run in any Orca terminal: orca plugin update hariharanv04.team-relay`}</Text>
+        <Row>
+          <Button size="sm" disabled={read(busy)} onPress={() => run(async () => set(state, await plugin.request('relay.updateNow')))}>Update now</Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
 }
 
 /** "Listening with X" and a Stop button, shown at the top of the inbox. */

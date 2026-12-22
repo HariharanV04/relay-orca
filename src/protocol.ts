@@ -25,6 +25,8 @@ export type RelayState = {
   /** This plugin's version, and a newer released one when there is one. */
   version: string
   latest: string | null
+  /** When Relay last started updating itself to `latest` (ms), or 0. */
+  updateStarted: number
   /** The agent that gets everything new for you (not room chatter), or null. */
   listener: AgentLink | null
 }
@@ -149,6 +151,8 @@ declare module 'orca' {
     }
     'relay.unlink': { input: { name: string }; output: { links: Record<string, AgentLink> } }
     'relay.links': { output: { links: Record<string, AgentLink>; queued: string[] } }
+    /** Update Relay to the newest release now, in a background terminal. */
+    'relay.updateNow': { output: RelayState }
     /** Make one agent your listener (null stops). */
     'relay.listen': { input: { target: AgentLink | null }; output: RelayState }
     /** The thread the person is looking at, so it is not also announced by a toast. */

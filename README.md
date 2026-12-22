@@ -19,9 +19,17 @@ happy with it, run the command it prints, which ends in `--approve <fingerprint>
 Then open the right sidebar, pick **Relay**, and paste your token. Orca keeps it in its encrypted
 secrets; it is never shown again.
 
-Update with `orca plugin update hariharanv04.team-relay`. Orca does not update plugins by itself;
-the panel tells you when a new version is out. An update that asks for no new access keeps your
-approval; one that does prints an `--approve` command to run once.
+**Updates install themselves** (from 0.6.0). Relay checks for a new release every two hours.
+When it finds one, it runs `orca plugin update hariharanv04.team-relay` in a background terminal
+tab named "Relay update to …" and restarts on the new version. Close that tab whenever you like.
+A release that asks for new access stops there; the tab shows the `--approve` command to run
+once. The panel also has an **Update now** button. On 0.5.0 or older, run the command above once
+yourself to get this.
+
+**"This plugin panel stopped responding and was suspended."** Orca shows this when a panel does
+not answer it for 5 seconds, which happens most often right after the computer wakes from sleep
+while memory is low. Relay keeps running (notifications and hand-offs still work); only the
+panel is paused. Restart Orca to get the panel back. An update also brings it back.
 
 ## What it does
 
@@ -82,6 +90,7 @@ Settings → Plugins → Relay:
 | team-relay server | the team's server | Change only to test against another server |
 | Show a desktop notification for new messages | on | |
 | Also notify for messages in rooms | off | |
+| Update Relay automatically | on | Off: the panel only tells you about a new version |
 | Sign out of team-relay | off | Turn on to remove your token; it turns itself back off |
 
 Signing out is deliberately only here, not on the panel, so it cannot be pressed by accident.
@@ -90,7 +99,9 @@ Signing out is deliberately only here, not on the panel, so it cannot be pressed
 
 Its own storage, secrets and settings; desktop notifications; your Orca workspaces and agents
 (to list them); and typing into an agent's terminal, which it does only when you hand that agent
-a channel. It talks only to the team-relay server in its settings.
+a channel or an agent listens for you. It talks to the team-relay server in its settings, and to
+GitHub only to read this repository's version tags; to update itself it opens a terminal tab that
+runs `orca plugin update` and nothing else.
 
 To remove it: `orca plugin uninstall <key>` (`orca plugin list` shows the key).
 

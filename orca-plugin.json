@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-relay",
   "name": "Relay",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "team-relay inside Orca: your team's channels in the sidebar, told the moment someone writes, read and answer by hand.",
   "engines": {
     "orca": ">=1.4.300"
@@ -63,6 +63,13 @@
         "description": "Rooms (3+ people) can be chatty, so by default their messages only raise the unread count. A new room you are added to is always announced.",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "autoUpdate",
+        "title": "Update Relay automatically",
+        "description": "When a new version is released, Relay runs `orca plugin update hariharanv04.team-relay` in a background terminal tab and restarts on the new version. A version that asks for new access still waits for you to approve it.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "signOut",

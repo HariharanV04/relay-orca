@@ -9,9 +9,13 @@ const DEFAULT_SERVER = 'https://team-relay.hariharanv040304.workers.dev'
 const PING_MS = 30_000
 const RECENT = 20
 /** Kept equal to orca-plugin.json's version (scripts/publish-orca.sh refuses a mismatch). */
-export const VERSION = '0.5.0'
+export const VERSION = '0.6.0'
 const RELEASES = 'https://api.github.com/repos/HariharanV04/relay-orca/tags?per_page=20'
-const UPDATE_CHECK_MS = 12 * 60 * 60_000
+const UPDATE_CHECK_MS = 2 * 60 * 60_000
+/** The released plugin's key (the dev copy is local.team-relay and is never updated this way). */
+const RELEASED_KEY = 'hariharanv04.team-relay'
+/** The same version is not tried again sooner than this, so a failing update cannot loop. */
+const UPDATE_RETRY_MS = 6 * 60 * 60_000
 const SETTLE_MS = 15_000
 const TOAST_GAP_MS = 60_000
 
@@ -83,6 +87,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       mutedUntil: typeof mutedUntil === 'number' && mutedUntil > Date.now() ? mutedUntil : 0,
       version: VERSION,
       latest: null,
+      updateStarted: 0,
       listener: isLink(storedListener) ? storedListener : null
     }
   }
@@ -176,6 +181,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { links: L.links }
   })
   orca.panels.handle('relay.links', () => ({ links: L.links, queued: queuedChannels(L) }))
+  orca.panels.handle('relay.updateNow', async () => {
+    if (!L.state.latest) return L.state
+    await startUpdate(orca, L, L.state.latest)
+    return L.state
+  })
   orca.panels.handle('relay.listen', async ({ target }) => {
     if (target && (await agentState(orca, target)) === 'gone') throw coded('not_found', `${target.title} is no longer running.`)
     await orca.storage.set('listener', (target ?? null) as never)
@@ -666,8 +676,30 @@ async function checkForUpdate(orca: OrcaWorkerApi, L: Live): Promise<void> {
     const best = versions.reduce<string | null>((m, v) => (!m || newer(v, m) ? v : m), null)
     const latest = best && newer(best, VERSION) ? best : null
     if (latest !== L.state.latest) await change(orca, L, { latest })
+    if (latest && (await orca.settings.get('autoUpdate')) !== false) {
+      const tried = (await orca.storage.get('updateTried')) as { version?: string; at?: number } | null
+      if (tried?.version === latest && Date.now() - (tried.at || 0) < UPDATE_RETRY_MS) {
+        if (!L.state.updateStarted) await change(orca, L, { updateStarted: tried.at || 0 })
+        return
+      }
+      await startUpdate(orca, L, latest)
+    }
   } catch (e) {
     orca.log(`update check: ${(e as Error).message}`)
   }
 }
 
+/** Orca has no update call for plugins, so Relay runs Orca's own `orca plugin update` in a
+ *  background terminal (terminal:send, which Relay already has). An update that asks for no new
+ *  access installs and restarts Relay on the new version; one that needs approval stops there,
+ *  and the panel shows the command to run. The terminal closes itself when the update is done. */
+async function startUpdate(orca: OrcaWorkerApi, L: Live, version: string): Promise<void> {
+  const { workspaces } = await orca.host.call('workspace.list', {})
+  const w = workspaces[0]
+  if (!w) throw coded('unavailable', 'Open a workspace in Orca first; Relay updates itself from a terminal in one.')
+  const at = Date.now()
+  await orca.storage.set('updateTried', { version, at } as never)
+  await change(orca, L, { updateStarted: at })
+  orca.log(`updating to ${version}`)
+  await orca.host.call('terminal.create', { workspaceId: w.id, title: `Relay update to ${version}`, command: `orca plugin update ${RELEASED_KEY}` })
+}

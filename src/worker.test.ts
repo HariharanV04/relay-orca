@@ -327,10 +327,13 @@ test('board, people, join and new channel go to the server API', async () => {
   await worker.deactivate()
 })
 
-function agentHost(state: { s: string }) {
+function agentHost(state: { s: string }, storage: Record<string, unknown> = {}, settings: Record<string, unknown> = {}) {
   return mockHost({
     secrets: { token: GOOD },
+    storage: storage as never,
+    settings: settings as never,
     results: {
+      'terminal.create': () => ({ terminalId: 'upd1' }),
       'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'docuflow', path: 'x', branch: 'main', hostId: null, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 1 } }], truncated: false },
       'agents.list': () => ({ agents: state.s === 'gone' ? [] : [{ terminalId: 't1', title: 'fix retries', agent: 'claude', state: state.s, stateStartedAt: 1 }] }),
       'terminal.sendText': () => ({ accepted: true })
@@ -498,5 +501,39 @@ test('a listener that has closed is dropped, with a notification', async () => {
   const s2 = await worker.request('relay.state')
   assert.equal(s2.listener, null)
   assert.ok((host.callsOf('notifications.show') as { body: string }[]).some((n) => /stopped listening/.test(n.body)))
+  await worker.deactivate()
+})
+
+test('a newer release is installed by itself, once, through a background terminal', async () => {
+  fakeNet({ tags: [{ name: 'v9.0.0' }] })
+  const host = agentHost({ s: 'done' })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  await flush()
+  const made = host.callsOf('terminal.create') as { command: string; title: string }[]
+  assert.equal(made.length, 1)
+  assert.equal(made[0].command, 'orca plugin update hariharanv04.team-relay')
+  const st = await worker.request('relay.state')
+  assert.equal(st.latest, '9.0.0')
+  assert.ok(st.updateStarted > 0)
+  await worker.deactivate()
+  // Restarted on the old version (the update failed): not tried again for a while.
+  fakeNet({ tags: [{ name: 'v9.0.0' }] })
+  const again = agentHost({ s: 'done' }, host.data().storage)
+  const w2 = await mountWorker(main, { host: again })
+  await flush()
+  await flush()
+  assert.equal(again.callsOf('terminal.create').length, 0)
+  await w2.deactivate()
+})
+
+test('auto-update off: the release is only announced', async () => {
+  fakeNet({ tags: [{ name: 'v9.0.0' }] })
+  const host = agentHost({ s: 'done' }, {}, { autoUpdate: false })
+  const worker = await mountWorker(main, { host })
+  await flush()
+  await flush()
+  assert.equal(host.callsOf('terminal.create').length, 0)
+  assert.equal((await worker.request('relay.state')).latest, '9.0.0')
   await worker.deactivate()
 })

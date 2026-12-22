@@ -5,7 +5,7 @@ import type { ChannelRow, RelayState, Thread } from './protocol'
 
 const live: RelayState = {
   signedIn: true, account: 'hari', connection: 'live', detail: '', unread: 1, recent: [],
-  server: 'https://relay.test', mutedUntil: 0, version: '0.4.2', latest: null, listener: null
+  server: 'https://relay.test', mutedUntil: 0, version: '0.6.0', latest: null, updateStarted: 0, listener: null
 }
 
 function row(name: string, topic: string, over: Partial<ChannelRow> = {}): ChannelRow {
@@ -61,6 +61,10 @@ function host(extra: Record<string, unknown> = {}) {
       'relay.viewing': () => ({ ok: true }),
       'relay.links': { links: {}, queued: [] },
       'relay.agents': { agents: [{ workspaceId: 'w1', workspace: 'docuflow', terminalId: 't1', title: 'fix retries', agent: 'claude', state: 'working' }] },
+      'relay.updateNow': () => {
+        calls.push({ name: 'relay.updateNow', input: null })
+        return { ...live, latest: '9.0.0', updateStarted: Date.now() }
+      },
       'relay.listen': (input: { target: unknown }) => {
         calls.push({ name: 'relay.listen', input })
         return { ...live, listener: input.target as never }
@@ -285,12 +289,15 @@ test('every tab draws with things in it', async () => {
   }
 })
 
-test('a newer release is announced with the update command', async () => {
-  const { h } = host({ 'relay.state': { ...live, latest: '0.5.0' } })
+test('a newer release is announced with an Update now button and the command', async () => {
+  const { h, calls } = host({ 'relay.state': { ...live, latest: '9.0.0' } })
   const p = await mount(panel, { host: h })
   await p.settled()
-  assert.ok(p.find({ text: /Relay 0.5.0 is available/ }))
+  assert.ok(p.find({ text: /Relay 9.0.0 is available/ }))
   assert.ok(p.find({ text: /orca plugin update hariharanv04.team-relay/ }))
+  await p.press({ text: 'Update now' })
+  await p.settled()
+  assert.ok(calls.some((c) => c.name === 'relay.updateNow'))
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })
@@ -310,6 +317,16 @@ test('an agent can be made your listener from People, and stopped from the inbox
   assert.ok(p.find({ label: 'fix retries · listening' }))
   await p.select({ label: 'Relay sections' }, 'inbox')
   assert.ok(p.find({ text: /Listening with fix retries \(answers on its own\)/ }))
+  assert.deepEqual(p.errors, [])
+  await p.unmount()
+})
+
+test('while an update runs, the panel says so instead of offering it', async () => {
+  const { h } = host({ 'relay.state': { ...live, latest: '9.0.0', updateStarted: Date.now() } })
+  const p = await mount(panel, { host: h })
+  await p.settled()
+  assert.ok(p.find({ text: /Updating Relay to 9.0.0/ }))
+  assert.equal(p.find({ text: 'Update now' }), null)
   assert.deepEqual(p.errors, [])
   await p.unmount()
 })
